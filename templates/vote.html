@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dance King &amp; Dance Queen 投票</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👑</text></svg>">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="crown">👑</div>
+    <h1>Dance King &amp; Dance Queen</h1>
+    <p>选出你心目中的舞王与舞后</p>
+    <div class="badge">🎟 一人一票 · 每台手机仅限一次</div>
+  </header>
+
+  <!-- 投票进行中 -->
+  <div id="voteArea" class="hidden">
+    <div class="notice">
+      投票规则：每位观众需<b>同时</b>选出 1 名 Dance King 和 1 名 Dance Queen，提交后不可更改。
+    </div>
+
+    <div class="section-title">
+      <span>🏆 Dance King <span class="tag king">男</span></span>
+      <span class="hint" id="kingHint">请选择 1 人</span>
+    </div>
+    <div class="grid" id="kingGrid"></div>
+
+    <div class="section-title">
+      <span>💃 Dance Queen <span class="tag queen">女</span></span>
+      <span class="hint" id="queenHint">请选择 1 人</span>
+    </div>
+    <div class="grid" id="queenGrid"></div>
+
+    <div id="msg" class="hidden"></div>
+
+    <div class="sticky-bar">
+      <button class="btn" id="submitBtn" disabled>请先选择舞王和舞后</button>
+    </div>
+  </div>
+
+  <!-- 已投票 -->
+  <div id="doneArea" class="hidden">
+    <div class="card success">
+      <div class="emoji">🎉</div>
+      <h2>投票成功！</h2>
+      <div class="picks" id="donePicks"></div>
+      <div class="sub" id="doneTime"></div>
+      <div class="notice warn mt16">
+        本台设备已记录你的这一票，<b>无法重复投票</b>。快把链接分享给同学，一起投票吧！
+      </div>
+      <div class="btn-row">
+        <a class="btn gold" href="/results">查看实时排行榜</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- 加载中 -->
+  <div id="loading" class="center" style="padding:60px 0;color:var(--muted)">
+    <span class="spin"></span> 正在加载候选人…
+  </div>
+
+  <footer class="foot">
+    每台手机 / 每个浏览器只能投一次票<br>
+    <a href="/results">实时排行榜</a> · <a href="/admin">管理后台</a>
+  </footer>
+</div>
+
+<script>
+/* ---------------- 设备指纹：保证一台手机只能投一票 ---------------- */
+function getFingerprint() {
+  const p = [];
+  p.push(navigator.userAgent);
+  p.push(screen.width + 'x' + screen.height + 'x' + screen.colorDepth);
+  p.push(new Date().getTimezoneOffset());
+  p.push(navigator.language || '');
+  p.push(navigator.hardwareConcurrency || '');
+  p.push(navigator.deviceMemory || '');
+  p.push(!!navigator.maxTouchPoints);
+  p.push(navigator.platform || '');
+  try {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    ctx.textBaseline = 'top';
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#f60';
+    ctx.fillRect(0, 0, 80, 20);
+    ctx.fillStyle = '#069';
+    ctx.fillText('DanceKingQueen', 2, 15);
+    p.push(c.toDataURL());
+  } catch (e) { p.push('nocanvas'); }
+  // 本地随机令牌，配合硬件特征双重锁定
+  let token = null;
+  try {
+    token = localStorage.getItem('dv_token');
+    if (!token) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+                   .map(b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('dv_token', token);
+    }
+  } catch (e) { token = 'notoken'; }
+  p.push(token);
+  return p.join('||');
+}
+
+const FP = getFingerprint();
+const $ = id => document.getElementById(id);
+let KING = null, QUEEN = null, CANDS = [];
+
+async function api(url, data) {
+  const opt = data
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
+    : {};
+  const r = await fetch(url, opt);
+  return r.json();
+}
+
+function cardHTML(c) {
+  // 男生用冷色系、女生用暖色系，同一人固定色相
+  const base = c.gender === 'king' ? 195 : 325;
+  const hue = (base + (c.id * 17) % 55) % 360;
+  const grad = `linear-gradient(135deg, hsl(${hue},72%,58%), hsl(${(hue + 45) % 360},72%,47%))`;
+  const img = c.photo
+    ? `<img class="avatar" src="${esc(c.photo)}" alt="${esc(c.name)}"
+         onerror="this.outerHTML='<div class=\\'avatar-fallback\\' style=\\'background:${grad}\\'>${esc(c.name[0] || '?')}</div>'">`
+    : `<div class="avatar-fallback" style="background:${grad}">${esc(c.name[0] || '?')}</div>`;
+  return `<div class="cand" data-id="${c.id}">
+      <div class="check">✓</div>
+      ${img}
+      <div class="name">${esc(c.name)}</div>
+      <div class="title">${esc(c.title || '')}</div>
+      <div class="votes" data-votes="${c.id}"></div>
+    </div>`;
+}
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, m =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+function render() {
+  const kings = CANDS.filter(c => c.gender === 'king');
+  const queens = CANDS.filter(c => c.gender === 'queen');
+  $('kingGrid').innerHTML = kings.map(cardHTML).join('');
+  $('queenGrid').innerHTML = queens.map(cardHTML).join('');
+
+  document.querySelectorAll('.cand').forEach(el => {
+    el.onclick = () => {
+      const id = Number(el.dataset.id);
+      const isKing = CANDS.find(c => c.id === id).gender === 'king';
+      const grid = isKing ? $('kingGrid') : $('queenGrid');
+      grid.querySelectorAll('.cand').forEach(x => x.classList.remove('selected'));
+      el.classList.add('selected');
+      if (isKing) KING = id; else QUEEN = id;
+      updateBar();
+    };
+  });
+}
+
+function updateBar() {
+  const btn = $('submitBtn');
+  const ok = KING && QUEEN;
+  btn.disabled = !ok;
+  if (ok) {
+    const k = CANDS.find(c => c.id === KING);
+    const q = CANDS.find(c => c.id === QUEEN);
+    btn.textContent = `确认投票：${k.name} × ${q.name}`;
+  } else if (KING || QUEEN) {
+    btn.textContent = KING ? '还有一步：请选择 Dance Queen' : '还有一步：请选择 Dance King';
+  } else {
+    btn.textContent = '请先选择舞王和舞后';
+  }
+  $('kingHint').textContent = KING ? '已选 ✓' : '请选择 1 人';
+  $('queenHint').textContent = QUEEN ? '已选 ✓' : '请选择 1 人';
+}
+
+function showMsg(text, type) {
+  const m = $('msg');
+  m.className = 'notice ' + (type || '');
+  m.textContent = text;
+  m.classList.remove('hidden');
+}
+
+async function submit() {
+  const btn = $('submitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> 提交中…';
+  try {
+    const res = await api('/api/vote', { fp: FP, king_id: KING, queen_id: QUEEN });
+    if (res.ok) {
+      $('voteArea').classList.add('hidden');
+      $('doneArea').classList.remove('hidden');
+      $('donePicks').textContent = `🏆 ${res.king}  ×  💃 ${res.queen}`;
+      $('doneTime').textContent = '投票时间：' + new Date().toLocaleString('zh-CN');
+      confetti();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      showMsg(res.error || '投票失败，请重试', 'err');
+      btn.disabled = false;
+      updateBar();
+      if (res.error && res.error.indexOf('已经投过') > -1) loadStatus(true);
+    }
+  } catch (e) {
+    showMsg('网络异常，请检查网络后重试', 'err');
+    btn.disabled = false;
+    updateBar();
+  }
+}
+
+async function loadStatus(retry) {
+  try {
+    const st = await api('/api/status', { fp: FP });
+    if (st.voted) {
+      $('loading').classList.add('hidden');
+      $('voteArea').classList.add('hidden');
+      $('doneArea').classList.remove('hidden');
+      $('donePicks').textContent = `🏆 ${st.king || '?'}  ×  💃 ${st.queen || '?'}`;
+      $('doneTime').textContent = '投票时间：' + (st.time || '');
+      return true;
+    }
+    return false;
+  } catch (e) {
+    if (!retry) return await loadStatus(true);
+    return false;
+  }
+}
+
+async function boot() {
+  const voted = await loadStatus();
+  if (voted) return;
+  try {
+    const data = await api('/api/candidates');
+    CANDS = data.candidates || [];
+    if (!CANDS.length) showMsg('候选人名单尚未导入，请联系管理员', 'warn');
+    render();
+    $('loading').classList.add('hidden');
+    $('voteArea').classList.remove('hidden');
+  } catch (e) {
+    $('loading').textContent = '加载失败，请下拉刷新重试';
+  }
+}
+
+/* ---------------- 简易彩带 ---------------- */
+function confetti() {
+  const colors = ['#ffd166', '#ff4d94', '#8b5cf6', '#22d3ee', '#34d399'];
+  for (let i = 0; i < 70; i++) {
+    const d = document.createElement('i');
+    d.style.cssText = `position:fixed;z-index:99;top:-14px;left:${Math.random() * 100}vw;
+      width:8px;height:13px;border-radius:2px;pointer-events:none;
+      background:${colors[i % colors.length]};
+      transform:rotate(${Math.random() * 360}deg);
+      transition:transform 1.6s cubic-bezier(.2,.7,.4,1), top 1.6s ease-in;`;
+    document.body.appendChild(d);
+    requestAnimationFrame(() => {
+      d.style.top = (60 + Math.random() * 45) + 'vh';
+      d.style.transform = `rotate(${Math.random() * 900}deg)`;
+    });
+    setTimeout(() => d.remove(), 1800);
+  }
+}
+
+$('submitBtn').onclick = submit;
+boot();
+</script>
+</body>
+</html>

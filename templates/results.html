@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>实时排行榜 · Dance King &amp; Dance Queen</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👑</text></svg>">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="crown">📊</div>
+    <h1>实时投票排行榜</h1>
+    <p>每 5 秒自动刷新 · 共 <b id="total" style="color:var(--gold)">0</b> 人已投票</p>
+    <div class="nav">
+      <a class="btn small ghost" href="/">← 去投票</a>
+      <a class="btn small ghost" href="/admin">管理后台</a>
+    </div>
+  </header>
+
+  <div class="section-title"><span>🏆 Dance King 榜</span><span class="hint" id="kingTotal"></span></div>
+  <div class="card" id="kingList">加载中…</div>
+
+  <div class="section-title"><span>💃 Dance Queen 榜</span><span class="hint" id="queenTotal"></span></div>
+  <div class="card" id="queenList">加载中…</div>
+
+  <div class="section-title"><span>🕑 最新投票</span></div>
+  <div class="card" id="recentList">加载中…</div>
+
+  <footer class="foot">数据每 5 秒自动刷新<br><a href="/">返回投票页</a></footer>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+function rankRows(list, gender) {
+  if (!list.length) return '<div class="muted center" style="padding:18px">暂无数据</div>';
+  const max = Math.max(...list.map(c => c.votes), 1);
+  const total = list.reduce((s, c) => s + c.votes, 0) || 1;
+  return list.map((c, i) => {
+    const medal = ['🥇', '🥈', '🥉'][i] || (i + 1);
+    const cls = i < 3 ? `no top${i + 1}` : 'no';
+    return `<div class="row">
+      <div class="${cls}">${i < 3 ? ['1', '2', '3'][i] : i + 1}</div>
+      <div class="who">
+        <b>${esc(c.name)}</b> <span>${esc(c.title || '')}</span>
+        <div class="rank-bar ${gender}"><i style="width:${(c.votes / max * 100).toFixed(1)}%"></i></div>
+      </div>
+      <div>
+        <div class="num" style="color:${gender === 'king' ? 'var(--cyan)' : 'var(--pink)'}">${c.votes} 票</div>
+        <div class="pct">${(c.votes / total * 100).toFixed(1)}%</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/results');
+    const d = await r.json();
+    const kings = d.candidates.filter(c => c.gender === 'king');
+    const queens = d.candidates.filter(c => c.gender === 'queen');
+    $('total').textContent = d.total;
+    $('kingList').innerHTML = rankRows(kings, 'king');
+    $('queenList').innerHTML = rankRows(queens, 'queen');
+    $('kingTotal').textContent = kings.length + ' 位候选人';
+    $('queenTotal').textContent = queens.length + ' 位候选人';
+    $('recentList').innerHTML = d.recent.length
+      ? d.recent.map(v => `<div class="row">
+          <div class="who"><b>${esc(v.king)} × ${esc(v.queen)}</b>
+          <span>${esc(v.created_at)}</span></div></div>`).join('')
+      : '<div class="muted center" style="padding:18px">还没有人投票</div>';
+  } catch (e) { /* 网络抖动时静默，下轮重试 */ }
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

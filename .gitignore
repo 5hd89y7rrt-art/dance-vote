@@ -1,0 +1,13 @@
+# 运行时数据 / 本地状态
+__pycache__/
+data.db*
+uploads/*
+!uploads/.gitkeep
+*.log
+server.log
+cf.log
+public_url.txt
+二维码-投票.png
+bin/
+.DS_Store
+c*.txt

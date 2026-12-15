@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>管理后台 · Dance King &amp; Dance Queen</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🛠</text></svg>">
+</head>
+<body>
+<div class="wrap wide">
+
+<!-- ================= 登录 ================= -->
+<div id="loginView" class="hidden" style="max-width:380px;margin:60px auto">
+  <div class="card">
+    <div class="center">
+      <div style="font-size:40px">🛠</div>
+      <h2 style="margin:8px 0 2px">管理后台</h2>
+      <p class="muted" style="font-size:13px;margin:0">Dance King &amp; Dance Queen 投票系统</p>
+    </div>
+    <label>管理密码</label>
+    <input type="password" id="loginPw" placeholder="默认 admin123" autocomplete="current-password">
+    <div id="loginMsg" class="notice err hidden mt16"></div>
+    <div class="mt16"><button class="btn" id="loginBtn">登 录</button></div>
+  </div>
+</div>
+
+<!-- ================= 主界面 ================= -->
+<div id="mainView" class="hidden">
+
+  <header class="hero" style="margin-bottom:16px">
+    <div class="crown">🛠</div>
+    <h1 style="font-size:26px">投票管理后台</h1>
+    <div class="nav">
+      <button class="btn small ghost" data-tab="overview">📊 概览</button>
+      <button class="btn small ghost" data-tab="roster">📋 名单管理</button>
+      <button class="btn small ghost" data-tab="qr">📱 二维码</button>
+      <button class="btn small ghost" data-tab="settings">⚙️ 设置</button>
+      <a class="btn small ghost" href="/results">公开排行</a>
+      <button class="btn small ghost" id="logoutBtn">退出</button>
+    </div>
+  </header>
+
+  <div id="tabMsg" class="notice hidden"></div>
+
+  <!-- ---------- 概览 ---------- -->
+  <section id="tab-overview">
+    <div class="stats mt16">
+      <div class="stat gold"><div class="v" id="sTotal">0</div><div class="k">总票数</div></div>
+      <div class="stat cyan"><div class="v" id="sKing">0</div><div class="k">King 候选人</div></div>
+      <div class="stat pink"><div class="v" id="sQueen">0</div><div class="k">Queen 候选人</div></div>
+      <div class="stat green"><div class="v" id="sLeader">—</div><div class="k">当前领先</div></div>
+    </div>
+
+    <div class="section-title"><span>🏆 Dance King 得票</span><span class="hint" id="ovKingHint"></span></div>
+    <div class="card table-wrap"><table id="ovKing"></table></div>
+
+    <div class="section-title"><span>💃 Dance Queen 得票</span><span class="hint" id="ovQueenHint"></span></div>
+    <div class="card table-wrap"><table id="ovQueen"></table></div>
+
+    <div class="btn-row">
+      <button class="btn small gold" id="csvBtn">⬇️ 导出统计 CSV</button>
+      <button class="btn small ghost" id="refreshBtn">🔄 手动刷新</button>
+      <button class="btn small danger" id="resetBtn">🗑 清空全部投票</button>
+    </div>
+    <p class="muted" style="font-size:12.5px">数据每 5 秒自动刷新 · 最后更新 <span id="updatedAt">—</span></p>
+  </section>
+
+  <!-- ---------- 名单管理 ---------- -->
+  <section id="tab-roster" class="hidden">
+    <div class="notice mt16">
+      从老师那边拿到名单后，直接<b>粘贴进来</b>即可批量导入（每行一个，格式：<span class="mono">姓名,头衔/班级</span>）。
+      照片可稍后逐个上传，没照片的会显示姓名首字头像。
+    </div>
+
+    <div class="card mt16">
+      <div class="form-grid two">
+        <div>
+          <label>分组</label>
+          <select id="impGender">
+            <option value="king">🏆 Dance King（男）</option>
+            <option value="queen">💃 Dance Queen（女）</option>
+          </select>
+        </div>
+        <div>
+          <label>导入后的起始排序</label>
+          <input type="number" id="impSort" value="0">
+        </div>
+      </div>
+      <label>名单（每行一个：姓名,头衔）</label>
+      <textarea id="impText" rows="7" placeholder="张三,高一3班&#10;李四,街舞社社长"></textarea>
+      <div class="btn-row">
+        <button class="btn small gold" id="impBtn">📥 批量导入</button>
+        <button class="btn small ghost" id="clearImp">清空输入框</button>
+      </div>
+    </div>
+
+    <div class="section-title">
+      <span>候选人名单</span>
+      <button class="btn small" id="addBtn">＋ 新增候选人</button>
+    </div>
+
+    <div class="card table-wrap">
+      <table id="rosterTable">
+        <thead><tr>
+          <th>照片</th><th>姓名</th><th>头衔</th><th>分组</th>
+          <th class="num">票数</th><th class="num">排序</th><th>状态</th><th>操作</th>
+        </tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p class="muted" style="font-size:12.5px">已有票数的候选人无法删除（可设为隐藏，隐藏后不再出现在投票页）。</p>
+  </section>
+
+  <!-- ---------- 二维码 ---------- -->
+  <section id="tab-qr" class="hidden">
+    <div class="notice mt16">
+      把下面的二维码贴到现场海报 / 大屏幕 / 桌卡上，观众<b>扫码即可投票</b>。
+      建议打印 A4 或 A3 海报，二维码边长不小于 5cm。
+    </div>
+
+    <div class="notice mt16" id="lanWarn" style="display:none"></div>
+
+    <div class="card mt16 center" id="qrArea">
+      <div style="max-width:520px;margin:0 auto;text-align:left">
+        <label>二维码指向的地址（观众扫码后打开的链接）</label>
+        <input id="qrTarget" placeholder="http://192.168.1.10:8000/" spellcheck="false">
+        <p class="muted" style="font-size:12.5px;margin:8px 0 0">
+          改这里可以生成任意链接的二维码（投票页 / 排行榜 / 自定义网址）。
+        </p>
+      </div>
+
+      <div class="qr-box" style="margin-top:18px">
+        <img id="qrImg" alt="投票二维码">
+        <div class="qr-cap">扫码投票
+          <small id="qrUrl"></small>
+        </div>
+      </div>
+      <div class="nav">
+        <button class="btn small gold" id="dlQr">⬇️ 下载二维码 PNG</button>
+        <button class="btn small ghost" onclick="window.print()">🖨 打印 / 存为 PDF</button>
+        <button class="btn small ghost" id="copyUrl">📋 复制投票链接</button>
+      </div>
+    </div>
+
+    <div class="card center hidden" id="printArea" style="margin-top:20px">
+      <div class="qr-box" style="margin:0 auto">
+        <img id="qrImg2" alt="投票二维码">
+      </div>
+      <h1 style="font-size:34px;margin:16px 0 4px">扫码投票</h1>
+      <p class="muted" style="font-size:16px">选出你心中的 Dance King &amp; Dance Queen</p>
+      <p style="font-size:14px">一人一票 · 每台手机限投一次</p>
+    </div>
+  </section>
+
+  <!-- ---------- 设置 ---------- -->
+  <section id="tab-settings" class="hidden">
+    <div class="card mt16" style="max-width:460px">
+      <h3 style="margin-top:0">修改管理密码</h3>
+      <label>新密码（至少 4 位）</label>
+      <input type="password" id="newPw" placeholder="输入新密码">
+      <div class="btn-row"><button class="btn small" id="pwBtn">保存密码</button></div>
+    </div>
+
+    <div class="card" style="max-width:460px">
+      <h3 style="margin-top:0">防重复投票说明</h3>
+      <p class="muted" style="font-size:13.5px;line-height:1.9;margin-bottom:0">
+        · 服务端记录每台设备的<b>硬件指纹 + 本地令牌</b>，同一手机/浏览器只能投一次<br>
+        · 已投票设备再次打开会直接显示“已投票”状态<br>
+        · 同一 IP 每小时最多 40 次尝试，防止脚本刷票<br>
+        · 所有票数存入本地 <span class="mono">data.db</span>（SQLite），关机不丢失
+      </p>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <a href="/">投票页</a> · <a href="/results">公开排行</a>
+  </footer>
+</div>
+
+<!-- ================= 新增/编辑弹窗 ================= -->
+<div id="editModal" class="hidden" style="position:fixed;inset:0;background:rgba(0,0,0,.7);
+     display:flex;align-items:center;justify-content:center;padding:16px;z-index:50">
+  <div class="card" style="width:100%;max-width:440px;max-height:90vh;overflow:auto">
+    <h3 style="margin-top:0" id="mTitle">新增候选人</h3>
+    <label>姓名 *</label>
+    <input id="mName" placeholder="必填">
+    <label>头衔 / 班级</label>
+    <input id="mTitle2" placeholder="如：高一3班 · 街舞社">
+    <label>分组</label>
+    <select id="mGender">
+      <option value="king">🏆 Dance King（男）</option>
+      <option value="queen">💃 Dance Queen（女）</option>
+    </select>
+    <label>排序（数字越小越靠前）</label>
+    <input id="mSort" type="number" value="0">
+    <label>照片（可选，jpg/png，≤4MB）</label>
+    <input type="file" id="mPhoto" accept="image/*">
+    <img id="mPreview" class="hidden" style="width:90px;height:112px;object-fit:cover;
+         border-radius:10px;margin-top:10px">
+    <label style="display:flex;align-items:center;gap:8px;margin-top:14px">
+      <input type="checkbox" id="mActive" checked style="width:auto">
+      <span style="color:var(--text)">在投票页展示</span>
+    </label>
+    <div class="btn-row">
+      <button class="btn small" id="mSave">保存</button>
+      <button class="btn small ghost" id="mCancel">取消</button>
+    </div>
+    <div id="mMsg" class="notice err hidden mt16"></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+let RESULTS = null;
+let EDITING = null;
+let PHOTO_DATA = null;
+
+function msg(text, type) {
+  const m = $('tabMsg');
+  if (!text) return m.classList.add('hidden');
+  m.className = 'notice ' + (type || '');
+  m.textContent = text;
+  m.classList.remove('hidden');
+  clearTimeout(msg._t);
+  msg._t = setTimeout(() => m.classList.add('hidden'), 5000);
+}
+
+async function api(url, method, body) {
+  const r = await fetch(url, {
+    method: method || 'GET',
+    headers: body ? { 'Content-Type': 'application/json' } : {},
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw new Error(d.error || '未登录'); }
+  return d;
+}
+
+/* ---------------- 登录 ---------------- */
+function showLogin() {
+  $('mainView').classList.add('hidden');
+  $('loginView').classList.remove('hidden');
+  try { sessionStorage.removeItem('dv_admin'); } catch (e) {}
+}
+
+async function login() {
+  const pw = $('loginPw').value;
+  const btn = $('loginBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> 登录中…';
+  try {
+    const d = await api('/api/admin/login', 'POST', { password: pw });
+    if (d.ok) {
+      try { sessionStorage.setItem('dv_admin', '1'); } catch (e) {}
+      $('loginView').classList.add('hidden');
+      $('mainView').classList.remove('hidden');
+      boot();
+    }
+  } catch (e) {
+    $('loginMsg').textContent = e.message || '登录失败';
+    $('loginMsg').classList.remove('hidden');
+  }
+  btn.disabled = false;
+  btn.textContent = '登 录';
+}
+
+$('loginBtn').onclick = login;
+$('loginPw').addEventListener('keydown', e => { if (e.key === 'Enter') login(); });
+$('logoutBtn').onclick = async () => {
+  await fetch('/api/admin/logout', { method: 'POST' }).catch(() => {});
+  showLogin();
+};
+
+/* ---------------- Tab 切换 ---------------- */
+document.querySelectorAll('[data-tab]').forEach(b => {
+  b.onclick = () => {
+    document.querySelectorAll('[data-tab]').forEach(x => x.classList.remove('gold'));
+    b.classList.add('gold');
+    ['overview', 'roster', 'qr', 'settings'].forEach(t =>
+      $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
+    msg('');
+    if (b.dataset.tab === 'qr') initQR();
+  };
+});
+
+/* ---------------- 概览 ---------------- */
+function statTable(list, gender) {
+  const total = list.reduce((s, c) => s + c.votes, 0) || 1;
+  const max = Math.max(...list.map(c => c.votes), 1);
+  return `<thead><tr><th>#</th><th>姓名</th><th>头衔</th>
+      <th class="num">票数</th><th>占比</th></tr></thead><tbody>` +
+    list.map((c, i) => `<tr>
+      <td>${i + 1}</td>
+      <td><b style="color:${gender === 'king' ? 'var(--cyan)' : 'var(--pink)'}">${esc(c.name)}</b></td>
+      <td class="muted">${esc(c.title || '')}</td>
+      <td class="num"><b>${c.votes}</b></td>
+      <td>
+        <div class="rank-bar ${gender}"><i style="width:${(c.votes / max * 100).toFixed(1)}%"></i></div>
+        <span class="muted" style="font-size:11.5px">${(c.votes / total * 100).toFixed(1)}%</span>
+      </td></tr>`).join('') + '</tbody>';
+}
+
+async function refreshOverview() {
+  try {
+    const d = await api('/api/results');
+    RESULTS = d;
+    const kings = d.candidates.filter(c => c.gender === 'king');
+    const queens = d.candidates.filter(c => c.gender === 'queen');
+    $('sTotal').textContent = d.total;
+    $('sKing').textContent = kings.length;
+    $('sQueen').textContent = queens.length;
+    const all = d.candidates.slice().sort((a, b) => b.votes - a.votes);
+    $('sLeader').textContent = all.length && all[0].votes > 0 ? all[0].name : '—';
+    $('ovKing').innerHTML = statTable(kings, 'king');
+    $('ovQueen').innerHTML = statTable(queens, 'queen');
+    $('ovKingHint').textContent = kings.length + ' 人';
+    $('ovQueenHint').textContent = queens.length + ' 人';
+    $('updatedAt').textContent = d.generated_at;
+    renderRoster(d.candidates);
+  } catch (e) { /* 401 已由 api() 处理 */ }
+}
+
+$('refreshBtn').onclick = refreshOverview;
+
+$('resetBtn').onclick = async () => {
+  if (!confirm('确认清空全部投票数据？此操作不可撤销！')) return;
+  if (!confirm('再次确认：真的要清空 ' + (RESULTS ? RESULTS.total : 0) + ' 张选票吗？')) return;
+  const d = await api('/api/admin/reset', 'POST');
+  msg(d.error || '已清空全部投票', d.error ? 'err' : 'ok');
+  refreshOverview();
+};
+
+$('csvBtn').onclick = () => {
+  if (!RESULTS) return;
+  const rows = [['姓名', '头衔', '分组', '票数', '是否展示']];
+  RESULTS.candidates.forEach(c => rows.push([
+    c.name, c.title, c.gender === 'king' ? 'Dance King' : 'Dance Queen',
+    c.votes, c.active ? '是' : '否'
+  ]));
+  rows.push([]);
+  rows.push(['总票数', RESULTS.total]);
+  const csv = '\uFEFF' + rows.map(r => r.map(x =>
+    '"' + String(x ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'dance-vote-results.csv';
+  a.click();
+};
+
+/* ---------------- 名单管理 ---------------- */
+function renderRoster(cands) {
+  const tb = $('rosterTable').querySelector('tbody');
+  if (!cands.length) {
+    tb.innerHTML = '<tr><td colspan="8" class="muted center">还没有候选人，点右上角新增或用上方批量导入</td></tr>';
+    return;
+  }
+  tb.innerHTML = cands.map(c => `<tr data-id="${c.id}">
+    <td>${c.photo
+      ? `<img class="thumb" src="${esc(c.photo)}" onerror="this.style.display='none'">`
+      : `<div class="thumb" style="display:flex;align-items:center;justify-content:center;
+           color:#fff;font-weight:700">${esc(c.name[0] || '?')}</div>`}</td>
+    <td><b>${esc(c.name)}</b></td>
+    <td class="muted">${esc(c.title || '')}</td>
+    <td><span class="tag ${c.gender}">${c.gender === 'king' ? 'King' : 'Queen'}</span></td>
+    <td class="num"><b>${c.votes}</b></td>
+    <td class="num">${c.sort}</td>
+    <td>${c.active ? '<span style="color:var(--green)">展示中</span>'
+                   : '<span class="muted">已隐藏</span>'}</td>
+    <td>
+      <button class="btn small ghost" data-act="edit">编辑</button>
+      <button class="btn small ghost" data-act="toggle">${c.active ? '隐藏' : '显示'}</button>
+      <button class="btn small ghost" data-act="del" style="color:var(--red)">删除</button>
+    </td></tr>`).join('');
+
+  tb.querySelectorAll('button[data-act]').forEach(btn => {
+    btn.onclick = async () => {
+      const id = Number(btn.closest('tr').dataset.id);
+      const c = RESULTS.candidates.find(x => x.id === id);
+      if (btn.dataset.act === 'edit') return openModal(c);
+      if (btn.dataset.act === 'toggle') {
+        const d = await api('/api/admin/candidates/' + id, 'PUT', {
+          ...c, active: !c.active, sort: c.sort
+        });
+        return msg(d.error || (d.ok ? '已更新显示状态' : '更新失败'), d.error ? 'err' : 'ok');
+      }
+      if (btn.dataset.act === 'del') {
+        if (!confirm(`确认删除「${c.name}」？`)) return;
+        const d = await api('/api/admin/candidates/' + id, 'DELETE');
+        msg(d.error || '已删除', d.error ? 'err' : 'ok');
+        refreshOverview();
+      }
+    };
+  });
+}
+
+$('addBtn').onclick = () => openModal(null);
+$('mCancel').onclick = () => $('editModal').classList.add('hidden');
+$('clearImp').onclick = () => { $('impText').value = ''; };
+
+function openModal(c) {
+  EDITING = c;
+  PHOTO_DATA = null;
+  $('mTitle').textContent = c ? '编辑候选人' : '新增候选人';
+  $('mName').value = c ? c.name : '';
+  $('mTitle2').value = c ? (c.title || '') : '';
+  $('mGender').value = c ? c.gender : $('impGender').value;
+  $('mSort').value = c ? c.sort : 0;
+  $('mActive').checked = c ? !!c.active : true;
+  $('mPhoto').value = '';
+  const pv = $('mPreview');
+  if (c && c.photo) { pv.src = c.photo; pv.classList.remove('hidden'); }
+  else pv.classList.add('hidden');
+  $('mMsg').classList.add('hidden');
+  $('editModal').classList.remove('hidden');
+}
+
+$('mPhoto').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  if (f.size > 4 * 1024 * 1024) {
+    $('mMsg').textContent = '图片不能超过 4MB';
+    $('mMsg').classList.remove('hidden');
+    return;
+  }
+  const rd = new FileReader();
+  rd.onload = () => {
+    PHOTO_DATA = rd.result;
+    $('mPreview').src = rd.result;
+    $('mPreview').classList.remove('hidden');
+  };
+  rd.readAsDataURL(f);
+};
+
+$('mSave').onclick = async () => {
+  const body = {
+    name: $('mName').value.trim(),
+    title: $('mTitle2').value.trim(),
+    gender: $('mGender').value,
+    sort: Number($('mSort').value) || 0,
+    active: $('mActive').checked
+  };
+  if (PHOTO_DATA) body.photo = PHOTO_DATA;
+  else if (EDITING) body.photo = EDITING.photo;
+  const btn = $('mSave');
+  btn.disabled = true;
+  try {
+    const d = EDITING
+      ? await api('/api/admin/candidates/' + EDITING.id, 'PUT', body)
+      : await api('/api/admin/candidates', 'POST', body);
+    if (d.error) {
+      $('mMsg').textContent = d.error;
+      $('mMsg').classList.remove('hidden');
+    } else {
+      $('editModal').classList.add('hidden');
+      msg('已保存', 'ok');
+      refreshOverview();
+    }
+  } catch (e) {
+    $('mMsg').textContent = e.message || '保存失败';
+    $('mMsg').classList.remove('hidden');
+  }
+  btn.disabled = false;
+};
+
+$('impBtn').onclick = async () => {
+  const lines = $('impText').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return msg('请先粘贴名单内容', 'err');
+  const gender = $('impGender').value;
+  let sort = Number($('impSort').value) || 0;
+  let ok = 0, fail = 0;
+  for (const line of lines) {
+    const parts = line.split(/[,，\t]+/);
+    const name = (parts[0] || '').trim();
+    const title = (parts.slice(1).join(' ') || '').trim();
+    if (!name) { fail++; continue; }
+    const d = await api('/api/admin/candidates', 'POST',
+      { name, title, gender, sort: sort++, active: true });
+    d.error ? fail++ : ok++;
+  }
+  $('impText').value = '';
+  msg(`导入完成：成功 ${ok} 人${fail ? '，失败 ' + fail + ' 行' : ''}`,
+      fail ? 'warn' : 'ok');
+  refreshOverview();
+};
+
+/* ---------------- 二维码 ---------------- */
+let QR_READY = false, LAN_URL = '';
+
+function renderQR() {
+  const url = ($('qrTarget').value || '').trim();
+  if (!url) return;
+  $('qrImg').src = '/qr?data=' + encodeURIComponent(url) + '&size=512';
+  $('qrImg2').src = '/qr?data=' + encodeURIComponent(url) + '&size=640';
+  $('qrUrl').textContent = url;
+}
+
+async function initQR() {
+  if (!QR_READY) {
+    const isLocal = ['localhost', '127.0.0.1', '::1'].includes(location.hostname);
+    LAN_URL = location.origin + '/';
+    let mode = 'origin';
+    try {
+      const d = await api('/api/lan');
+      if (d.public_url) {
+        LAN_URL = d.public_url + '/';
+        mode = 'public';
+      } else if (isLocal && d.lan_ip) {
+        LAN_URL = `http://${d.lan_ip}:${d.port}/`;
+        mode = 'lan';
+      }
+    } catch (e) { /* 保持 location.origin */ }
+
+    if (mode === 'public') {
+      $('lanWarn').style.display = 'block';
+      $('lanWarn').className = 'notice ok';
+      $('lanWarn').innerHTML =
+        '✅ <b>公网地址已启用</b>：<span class="mono">' + esc(LAN_URL) + '</span><br>' +
+        '观众<b>不用连现场 Wi-Fi</b>，用手机流量（4G/5G）或任何网络都能扫码投票。' +
+        '这台电脑保持开机、保持联网即可。';
+    } else if (mode === 'lan') {
+      $('lanWarn').style.display = 'block';
+      $('lanWarn').className = 'notice warn';
+      $('lanWarn').innerHTML =
+        '⚠️ 当前<b>没有公网地址</b>，只能局域网访问。后台用 localhost 打开时手机也扫不出来。' +
+        '已改用局域网地址：<span class="mono">' + esc(LAN_URL) + '</span><br>' +
+        '请运行 <span class="mono">启动-公网版.command</span> 开启公网，或让所有手机连同一个 Wi-Fi。';
+    }
+    $('qrTarget').value = LAN_URL;
+    renderQR();
+    QR_READY = true;
+  }
+}
+
+$('qrTarget').addEventListener('input', () => {
+  clearTimeout(renderQR._t);
+  renderQR._t = setTimeout(renderQR, 350);
+});
+
+$('dlQr').onclick = () => {
+  const a = document.createElement('a');
+  a.href = $('qrImg').src;
+  a.download = 'dance-vote-qr.png';
+  a.click();
+};
+$('copyUrl').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(($('qrTarget').value || '').trim());
+    msg('链接已复制', 'ok');
+  } catch (e) {
+    msg('复制失败，请手动复制', 'err');
+  }
+};
+
+/* ---------------- 设置 ---------------- */
+$('pwBtn').onclick = async () => {
+  const d = await api('/api/admin/password', 'POST', { password: $('newPw').value });
+  msg(d.error || d.msg, d.error ? 'err' : 'ok');
+  if (d.ok) $('newPw').value = '';
+};
+
+/* ---------------- 启动 ---------------- */
+async function boot() {
+  await refreshOverview();
+  initQR();
+  // 托管在 Render 免费版：磁盘易失，重启/重新部署会清空票数
+  if (/onrender\.com$|onrender\.io$/.test(location.hostname)) {
+    const m = $('tabMsg');
+    m.className = 'notice warn';
+    m.innerHTML = '⚠️ 当前跑在 <b>Render 免费版</b>：磁盘是易失的，服务重启或重新部署会<b>清空票数</b>。' +
+      '正式投票期间请勤点「导出统计 CSV」备份；重要活动建议用本地版（局域网/公网隧道）。';
+    m.classList.remove('hidden');
+  }
+}
+setInterval(() => { if (!$('mainView').classList.contains('hidden')) refreshOverview(); }, 5000);
+
+(async function autoLogin() {
+  let seen = false;
+  try { seen = sessionStorage.getItem('dv_admin') === '1'; } catch (e) {}
+  if (seen) {
+    try {
+      const r = await fetch('/api/admin/me');
+      if (r.ok) {
+        $('loginView').classList.add('hidden');
+        $('mainView').classList.remove('hidden');
+        return boot();
+      }
+    } catch (e) { /* 网络异常时走登录页 */ }
+  }
+  showLogin();
+})();
+</script>
+</body>
+</html>

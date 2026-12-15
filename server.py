@@ -1,0 +1,642 @@
+#!/usr/bin/env python3
+"""Dance King & Dance Queen 扫码投票服务
+
+零第三方 Web 框架依赖（仅用 Python 标准库 + qrcode 生成二维码）。
+
+启动:
+    python3 server.py            # 默认 8000 端口
+    python3 server.py --port 9000
+
+功能:
+    /            投票页（手机端）
+    /results     实时排行榜
+    /admin       管理后台（候选人管理 / 数据统计 / 二维码海报）
+"""
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import datetime
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, unquote
+
+import qrcode
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(ROOT, "data.db")
+STATIC_DIR = os.path.join(ROOT, "static")
+TEMPLATE_DIR = os.path.join(ROOT, "templates")
+UPLOAD_DIR = os.path.join(ROOT, "uploads")
+
+MAX_BODY = 8 * 1024 * 1024  # 8MB，允许上传 dataURL 图片
+RATE_LIMIT = 40              # 单 IP 每小时最多尝试次数
+
+_db_lock = threading.Lock()
+_sessions = {}               # admin token -> expire ts
+_ip_attempts = {}            # ip -> [timestamps]
+
+SEED_QUEEN = [
+    ("赵灵儿", "爵士编舞师"),
+    ("林小满", "K-pop 领舞"),
+    ("苏 禾", "现代舞者"),
+    ("陈 悦", "街舞 Breaking"),
+    ("何一诺", "拉丁舞选手"),
+    ("叶清欢", "国风舞者"),
+]
+SEED_KING = [
+    ("陆知行", "Hip-hop 舞者"),
+    ("沈 昱", "Popping 大神"),
+    ("周斯年", "Locking 舞者"),
+    ("顾南舟", "Breaking 飞人"),
+    ("许一川", "Waacking 舞者"),
+    ("江 野", "Urban 编舞"),
+]
+
+
+# ---------------------------------------------------------------- database --
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db():
+    with _db_lock, db() as conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS candidates(
+                id     INTEGER PRIMARY KEY AUTOINCREMENT,
+                gender TEXT NOT NULL CHECK(gender IN ('king','queen')),
+                name   TEXT NOT NULL,
+                title  TEXT NOT NULL DEFAULT '',
+                photo  TEXT NOT NULL DEFAULT '',
+                sort   INTEGER NOT NULL DEFAULT 0,
+                active INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS votes(
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                voter        TEXT NOT NULL UNIQUE,
+                king_id      INTEGER NOT NULL,
+                queen_id     INTEGER NOT NULL,
+                ip           TEXT NOT NULL DEFAULT '',
+                created_at   TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS settings(
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """
+        )
+        if conn.execute("SELECT 1 FROM settings WHERE key='secret'").fetchone() is None:
+            conn.execute("INSERT INTO settings(key,value) VALUES('secret',?)",
+                         (secrets.token_hex(32),))
+        if conn.execute("SELECT 1 FROM settings WHERE key='admin_pass'").fetchone() is None:
+            conn.execute("INSERT INTO settings(key,value) VALUES('admin_pass','admin123')")
+        if conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0:
+            for i, (n, t) in enumerate(SEED_KING):
+                conn.execute(
+                    "INSERT INTO candidates(gender,name,title,photo,sort) VALUES(?,?,?,?,?)",
+                    ("king", n, t, "", i))
+            for i, (n, t) in enumerate(SEED_QUEEN):
+                conn.execute(
+                    "INSERT INTO candidates(gender,name,title,photo,sort) VALUES(?,?,?,?,?)",
+                    ("queen", n, t, "", i))
+            # 以上为占位示例名单，拿到老师正式名单后在后台删除并重新导入
+        conn.commit()
+
+
+def get_setting(conn, key, default=""):
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+# ----------------------------------------------------------------- helpers --
+
+def now_iso():
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def public_url():
+    """读取公网隧道地址（由 启动-公网版.command 写入 public_url.txt）。"""
+    try:
+        with open(os.path.join(ROOT, "public_url.txt"), encoding="utf-8") as f:
+            return f.read().strip().rstrip("/")
+    except Exception:
+        return ""
+
+
+SERVER_PORT = 8000
+
+
+def lan_ip():
+    """探测本机局域网 IP，用于生成手机可访问的二维码地址。"""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.settimeout(0.4)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+    except Exception:
+        ip = ""
+    finally:
+        s.close()
+    if not ip or ip.startswith("127."):
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            ip = ""
+    return ip
+
+
+def sha(text):
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+def read_json(handler):
+    try:
+        length = int(handler.headers.get("Content-Length") or 0)
+    except ValueError:
+        length = 0
+    if length <= 0 or length > MAX_BODY:
+        return None
+    raw = handler.rfile.read(length)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+
+
+def client_ip(handler):
+    fwd = handler.headers.get("X-Forwarded-For", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return handler.client_address[0]
+
+
+def rate_limited(ip):
+    now = time.time()
+    hits = [t for t in _ip_attempts.get(ip, []) if now - t < 3600]
+    hits.append(now)
+    _ip_attempts[ip] = hits
+    return len(hits) > RATE_LIMIT
+
+
+def save_data_url(data_url, folder=UPLOAD_DIR):
+    """把前端 FileReader 读出的 dataURL 落盘，返回可访问路径。"""
+    m = re.match(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.*)$", data_url, re.S)
+    if not m:
+        return None
+    ext = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "webp": "webp",
+           "gif": "gif", "svg+xml": "svg"}.get(m.group(1).lower())
+    if not ext:
+        return None
+    try:
+        blob = base64.b64decode(m.group(2))
+    except Exception:
+        return None
+    if len(blob) > 4 * 1024 * 1024:
+        return None
+    os.makedirs(folder, exist_ok=True)
+    name = f"{uuid.uuid4().hex}.{ext}"
+    with open(os.path.join(folder, name), "wb") as f:
+        f.write(blob)
+    return f"/uploads/{name}"
+
+
+# ----------------------------------------------------------------- handler --
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "DanceVote/1.0"
+
+    # ---- plumbing ----
+    def log_message(self, fmt, *args):
+        pass
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_bytes(self, body, ctype, status=200, cache=False):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        if not cache:
+            self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_file(self, path, ctype=None, cache=True):
+        if not os.path.isfile(path):
+            return self.send_json({"error": "not found"}, 404)
+        with open(path, "rb") as f:
+            body = f.read()
+        ctype = ctype or mimetypes_guess(path)
+        self.send_bytes(body, ctype, cache=cache)
+
+    @property
+    def base_url(self):
+        host = self.headers.get("Host", "localhost")
+        return f"http://{host}"
+
+    def session_token(self):
+        raw = self.headers.get("Cookie", "")
+        if not raw:
+            return None
+        c = SimpleCookie()
+        try:
+            c.load(raw)
+        except Exception:
+            return None
+        morsel = c.get("dv_admin")
+        return morsel.value if morsel else None
+
+    def is_admin(self):
+        tok = self.session_token()
+        if not tok:
+            return False
+        exp = _sessions.get(tok)
+        if not exp or exp < time.time():
+            _sessions.pop(tok, None)
+            return False
+        return True
+
+    # ---- routes ----
+    def do_GET(self):
+        u = urlparse(self.path)
+        path = u.path
+        q = parse_qs(u.query)
+
+        if path == "/":
+            return self.send_file(os.path.join(TEMPLATE_DIR, "vote.html"), "text/html; charset=utf-8", cache=False)
+        if path == "/results":
+            return self.send_file(os.path.join(TEMPLATE_DIR, "results.html"), "text/html; charset=utf-8", cache=False)
+        if path == "/admin":
+            return self.send_file(os.path.join(TEMPLATE_DIR, "admin.html"), "text/html; charset=utf-8", cache=False)
+
+        if path == "/api/candidates":
+            with db() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM candidates WHERE active=1 ORDER BY gender, sort, id").fetchall()
+            return self.send_json({"candidates": [dict(r) for r in rows]})
+
+        if path == "/api/results":
+            return self.send_json(self.results_payload())
+
+        if path in ("/healthz", "/health"):
+            return self.send_json({"ok": True, "service": "dance-vote"})
+
+        if path == "/api/lan":
+            return self.send_json({"lan_ip": lan_ip(), "port": SERVER_PORT,
+                                   "host": self.headers.get("Host", ""),
+                                   "public_url": public_url()})
+
+        if path == "/api/admin/me":
+            if not self.is_admin():
+                return self.send_json({"ok": False, "error": "未登录"}, 401)
+            return self.send_json({"ok": True})
+
+        if path == "/qr":
+            data = q.get("data", [""])[0]
+            size = int(q.get("size", ["512"])[0] or 512)
+            if not data:
+                return self.send_json({"error": "missing data"}, 400)
+            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M,
+                               box_size=8, border=2)
+            qr.add_data(data[:1800])
+            qr.make(fit=True)
+            img = qr.make_image(fill_color="black", back_color="white")
+            img = img.resize((size, size))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            return self.send_bytes(buf.getvalue(), "image/png", cache=True)
+
+        if path.startswith("/uploads/"):
+            safe = os.path.normpath(path[len("/uploads/"):])
+            if safe.startswith(".."):
+                return self.send_json({"error": "bad path"}, 400)
+            return self.send_file(os.path.join(UPLOAD_DIR, safe))
+
+        if path.startswith("/static/"):
+            safe = os.path.normpath(path[len("/static/"):])
+            if safe.startswith(".."):
+                return self.send_json({"error": "bad path"}, 400)
+            return self.send_file(os.path.join(STATIC_DIR, safe))
+
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_POST(self):
+        u = urlparse(self.path)
+        path = u.path
+
+        if path == "/api/vote":
+            return self.handle_vote()
+
+        if path == "/api/status":
+            body = read_json(self) or {}
+            fp = str(body.get("fp") or "")[:512]
+            if not fp:
+                return self.send_json({"voted": False})
+            with db() as conn:
+                voter = sha(get_setting(conn, "secret") + fp)
+            return self.send_json(self.vote_status(voter))
+
+        # ---- admin ----
+        if path == "/api/admin/login":
+            return self.handle_login()
+
+        if path == "/api/admin/logout":
+            tok = self.session_token()
+            if tok:
+                _sessions.pop(tok, None)
+            payload = json.dumps({"ok": True}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Set-Cookie", "dv_admin=; Path=/; Max-Age=0")
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+
+        if not self.is_admin():
+            return self.send_json({"error": "未登录或登录已过期"}, 401)
+
+        if path == "/api/admin/candidates":
+            return self.handle_create_candidate()
+        if path == "/api/admin/reset":
+            with _db_lock, db() as conn:
+                conn.execute("DELETE FROM votes")
+                conn.commit()
+            return self.send_json({"ok": True, "msg": "已清空全部投票"})
+        if path == "/api/admin/password":
+            body = read_json(self) or {}
+            pw = (body.get("password") or "").strip()
+            if len(pw) < 4:
+                return self.send_json({"error": "新密码至少 4 位"}, 400)
+            with _db_lock, db() as conn:
+                conn.execute("UPDATE settings SET value=? WHERE key='admin_pass'", (pw,))
+                conn.commit()
+            return self.send_json({"ok": True, "msg": "密码已更新"})
+
+        return self.send_json({"error": "not found"}, 404)
+
+    def do_PUT(self):
+        u = urlparse(self.path)
+        if not self.is_admin():
+            return self.send_json({"error": "未登录或登录已过期"}, 401)
+        m = re.match(r"^/api/admin/candidates/(\d+)$", u.path)
+        if not m:
+            return self.send_json({"error": "not found"}, 404)
+        return self.handle_update_candidate(int(m.group(1)))
+
+    def do_DELETE(self):
+        u = urlparse(self.path)
+        if not self.is_admin():
+            return self.send_json({"error": "未登录或登录已过期"}, 401)
+        m = re.match(r"^/api/admin/candidates/(\d+)$", u.path)
+        if not m:
+            return self.send_json({"error": "not found"}, 404)
+        cid = int(m.group(1))
+        with _db_lock, db() as conn:
+            used = conn.execute("SELECT COUNT(*) c FROM votes WHERE king_id=? OR queen_id=?",
+                                (cid, cid)).fetchone()["c"]
+            if used:
+                return self.send_json({"error": f"该候选人已有 {used} 票，不能删除（可设为隐藏）"}, 409)
+            conn.execute("DELETE FROM candidates WHERE id=?", (cid,))
+            conn.commit()
+        return self.send_json({"ok": True})
+
+    # ---- logic ----
+    def vote_status(self, voter):
+        """根据设备指纹查询该设备的投票记录。"""
+        if not voter:
+            return {"voted": False}
+        with db() as conn:
+            row = conn.execute(
+                """SELECT v.created_at AS time, k.name AS king, q.name AS queen
+                   FROM votes v
+                   LEFT JOIN candidates k ON k.id=v.king_id
+                   LEFT JOIN candidates q ON q.id=v.queen_id
+                   WHERE v.voter=?""", (voter,)).fetchone()
+        if not row:
+            return {"voted": False}
+        return {"voted": True, **dict(row)}
+
+    def handle_vote(self):
+        body = read_json(self)
+        if not body:
+            return self.send_json({"error": "请求格式错误"}, 400)
+        ip = client_ip(self)
+        if rate_limited(ip):
+            return self.send_json({"error": "操作过于频繁，请稍后再试"}, 429)
+
+        fp = str(body.get("fp") or "")[:512]
+        king_id = body.get("king_id")
+        queen_id = body.get("queen_id")
+        if not fp or len(fp) < 10:
+            return self.send_json({"error": "设备标识缺失，请刷新页面重试"}, 400)
+        try:
+            king_id, queen_id = int(king_id), int(queen_id)
+        except (TypeError, ValueError):
+            return self.send_json({"error": "请同时选择 Dance King 和 Dance Queen"}, 400)
+
+        with _db_lock, db() as conn:
+            secret = get_setting(conn, "secret")
+            voter = sha(secret + fp)
+
+            if conn.execute("SELECT 1 FROM votes WHERE voter=?", (voter,)).fetchone():
+                return self.send_json({"error": "该设备已经投过票了，一人只能投一次"}, 409)
+
+            k = conn.execute("SELECT id FROM candidates WHERE id=? AND gender='king' AND active=1",
+                             (king_id,)).fetchone()
+            q = conn.execute("SELECT id FROM candidates WHERE id=? AND gender='queen' AND active=1",
+                             (queen_id,)).fetchone()
+            if not k or not q:
+                return self.send_json({"error": "候选人不存在或已下架，请刷新页面"}, 400)
+
+            try:
+                conn.execute(
+                    "INSERT INTO votes(voter,king_id,queen_id,ip,created_at) VALUES(?,?,?,?,?)",
+                    (voter, king_id, queen_id, ip, now_iso()))
+                conn.commit()
+            except sqlite3.IntegrityError:
+                return self.send_json({"error": "该设备已经投过票了，一人只能投一次"}, 409)
+
+            name_k = conn.execute("SELECT name FROM candidates WHERE id=?", (king_id,)).fetchone()["name"]
+            name_q = conn.execute("SELECT name FROM candidates WHERE id=?", (queen_id,)).fetchone()["name"]
+
+        print(f"[vote] {now_iso()}  {name_k} × {name_q}  ip={ip}", flush=True)
+        return self.send_json({"ok": True, "king": name_k, "queen": name_q})
+
+    def handle_login(self):
+        ip = client_ip(self)
+        key = f"login:{ip}"
+        now = time.time()
+        hits = [t for t in _ip_attempts.get(key, []) if now - t < 3600]
+        if len(hits) >= 10:                      # 同一 IP 每小时最多试 10 次密码
+            return self.send_json({"error": "尝试次数过多，请 1 小时后再试"}, 429)
+        hits.append(now)
+        _ip_attempts[key] = hits
+
+        body = read_json(self) or {}
+        with db() as conn:
+            expected = get_setting(conn, "admin_pass")
+        if str(body.get("password") or "") != expected:
+            time.sleep(0.6)
+            return self.send_json({"error": "密码错误"}, 401)
+        tok = secrets.token_urlsafe(24)
+        _sessions[tok] = time.time() + 12 * 3600
+        payload = json.dumps({"ok": True, "token": tok}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header(
+            "Set-Cookie",
+            f"dv_admin={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200")
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _candidate_payload(self, body):
+        name = str(body.get("name") or "").strip()
+        if not name:
+            return None, "姓名不能为空"
+        gender = body.get("gender")
+        if gender not in ("king", "queen"):
+            return None, "性别分组必须是 king 或 queen"
+        photo = body.get("photo") or ""
+        if photo.startswith("data:image"):
+            saved = save_data_url(photo)
+            if not saved:
+                return None, "图片格式不支持或过大（建议 < 4MB）"
+            photo = saved
+        try:
+            sort = int(body.get("sort") or 0)
+        except (TypeError, ValueError):
+            sort = 0
+        return {"name": name[:40],
+                "title": str(body.get("title") or "").strip()[:60],
+                "photo": str(photo)[:500],
+                "gender": gender,
+                "sort": sort,
+                "active": 1 if body.get("active", True) else 0}, None
+
+    def handle_create_candidate(self):
+        body = read_json(self) or {}
+        data, err = self._candidate_payload(body)
+        if err:
+            return self.send_json({"error": err}, 400)
+        with _db_lock, db() as conn:
+            cur = conn.execute(
+                "INSERT INTO candidates(gender,name,title,photo,sort,active) VALUES(?,?,?,?,?,?)",
+                (data["gender"], data["name"], data["title"], data["photo"], data["sort"], data["active"]))
+            conn.commit()
+            cid = cur.lastrowid
+        with db() as conn:
+            row = conn.execute("SELECT * FROM candidates WHERE id=?", (cid,)).fetchone()
+        return self.send_json({"ok": True, "candidate": dict(row)})
+
+    def handle_update_candidate(self, cid):
+        body = read_json(self) or {}
+        data, err = self._candidate_payload(body)
+        if err:
+            return self.send_json({"error": err}, 400)
+        with _db_lock, db() as conn:
+            conn.execute(
+                "UPDATE candidates SET gender=?,name=?,title=?,photo=?,sort=?,active=? WHERE id=?",
+                (data["gender"], data["name"], data["title"], data["photo"],
+                 data["sort"], data["active"], cid))
+            conn.commit()
+        with db() as conn:
+            row = conn.execute("SELECT * FROM candidates WHERE id=?", (cid,)).fetchone()
+        if not row:
+            return self.send_json({"error": "候选人不存在"}, 404)
+        return self.send_json({"ok": True, "candidate": dict(row)})
+
+    def results_payload(self):
+        with db() as conn:
+            total = conn.execute("SELECT COUNT(*) c FROM votes").fetchone()["c"]
+            rows = conn.execute(
+                """SELECT c.id,c.gender,c.name,c.title,c.photo,c.sort,c.active,
+                          COUNT(v.id) AS votes
+                   FROM candidates c
+                   LEFT JOIN votes v ON v.king_id=c.id OR v.queen_id=c.id
+                   GROUP BY c.id ORDER BY c.gender, votes DESC, c.sort"""
+            ).fetchall()
+            recent = conn.execute(
+                """SELECT v.created_at, k.name AS king, q.name AS queen
+                   FROM votes v
+                   JOIN candidates k ON k.id=v.king_id
+                   JOIN candidates q ON q.id=v.queen_id
+                   ORDER BY v.id DESC LIMIT 8"""
+            ).fetchall()
+        return {
+            "total": total,
+            "generated_at": now_iso(),
+            "candidates": [dict(r) for r in rows],
+            "recent": [dict(r) for r in recent],
+        }
+
+def mimetypes_guess(path):
+    ext = os.path.splitext(path)[1].lower()
+    return {
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".ico": "image/x-icon",
+    }.get(ext, "application/octet-stream")
+
+
+def main():
+    global SERVER_PORT
+    ap = argparse.ArgumentParser(description="Dance King / Dance Queen 扫码投票")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--host", default="0.0.0.0")
+    args = ap.parse_args()
+    # Render 等平台通过 PORT 环境变量指定端口
+    SERVER_PORT = int(os.environ.get("PORT") or args.port)
+
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    init_db()
+
+    httpd = ThreadingHTTPServer((args.host, SERVER_PORT), Handler)
+    httpd.daemon_threads = True
+    lan = lan_ip()
+    pub = public_url()
+    print(f"\n  ★ Dance King & Dance Queen 投票站已启动", flush=True)
+    print(f"    本机访问   http://localhost:{SERVER_PORT}/", flush=True)
+    print(f"    局域网访问 http://{lan}:{SERVER_PORT}/", flush=True)
+    print(f"    公网访问   {pub + '/' if pub else '（未开启公网，先运行 启动-公网版.command）'}", flush=True)
+    print(f"    排行榜     http://localhost:{SERVER_PORT}/results", flush=True)
+    print(f"    管理后台   http://localhost:{SERVER_PORT}/admin  (默认密码 admin123)\n", flush=True)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止")
+
+
+if __name__ == "__main__":
+    main()
