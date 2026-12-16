@@ -52,6 +52,27 @@ cd dance-vote
 
 只想局域网用（现场有统一 Wi-Fi）就跑 `启动投票系统.command`。
 
+## 云端部署（Render，固定网址，已上线）
+
+**线上地址：https://dance-vote.onrender.com**
+
+部署方式：代码推到 GitHub 仓库 → Render 读取仓库里的 `render.yaml` 自动构建。
+
+| 项 | 值 |
+|---|---|
+| 仓库 | https://github.com/5hd89y7rrt-art/dance-vote |
+| 平台 | Render 免费版 · Region: Singapore |
+| 构建 | `pip install -r requirements.txt` |
+| 启动 | `python3 server.py`（自动读取平台分配的 `PORT`） |
+| 健康检查 | `/healthz` |
+
+**更新流程**：改代码 → `git add -A && git commit -m "..." && git push` → Render 自动重新部署（约 2 分钟）。
+
+**免费版三个注意**：
+1. **闲置会休眠**——超过约 15 分钟没人访问就睡了，下次打开要等 50 秒左右才出来；
+2. **磁盘易失**——服务重启或重新部署会**清空票数**，所以后台概览页有常驻黄色警告，正式投票期间请勤点「导出统计 CSV」备份；
+3. 网址固定不变，二维码可以提前印好，**观众用任何网络都能投**，不依赖你的电脑。
+
 ---
 
 ## 二、三个页面
