@@ -35,6 +35,7 @@
       <button class="btn small ghost" data-tab="overview">📊 概览</button>
       <button class="btn small ghost" data-tab="roster">📋 名单管理</button>
       <button class="btn small ghost" data-tab="pairs">🤝 舞伴</button>
+      <button class="btn small ghost" data-tab="couples">💞 按组投票</button>
       <button class="btn small ghost" data-tab="qr">📱 二维码</button>
       <button class="btn small ghost" data-tab="settings">⚙️ 设置</button>
       <a class="btn small ghost" href="/results">公开排行</a>
@@ -140,6 +141,46 @@
     </div>
   </section>
 
+  <!-- ---------- 按组投票 ---------- -->
+  <section id="tab-couples" class="hidden">
+    <div class="notice mt16">
+      把老师给的<b>舞伴名单</b>粘贴进来，每行一组，格式三选一：<br>
+      <span class="mono">张三,李四</span>　·　<span class="mono">张三 × 李四</span>　·　<span class="mono">张三,男,李四,女</span><br>
+      性别不写也会自动从「名单管理」里的候选人匹配；观众在 <b><span class="mono">/couples</span></b>
+      页面<b>按组投票</b>，一组只投一票，一台设备只能投一次。
+    </div>
+
+    <div class="card mt16">
+      <label>舞伴名单（每行一组）</label>
+      <textarea id="cplText" rows="7" placeholder="张三,李四&#10;王五 × 赵六&#10;孙七,女,周八,女"></textarea>
+      <div class="btn-row">
+        <button class="btn small gold" id="cplImport">📥 导入名单</button>
+        <button class="btn small ghost" id="cplClear">清空输入框</button>
+      </div>
+      <div id="cplMsg" class="notice hidden mt16"></div>
+    </div>
+
+    <div class="stats mt16">
+      <div class="stat gold"><div class="v" id="cplCount">0</div><div class="k">候选组数</div></div>
+      <div class="stat pink"><div class="v" id="cplVotes">0</div><div class="k">已投票数</div></div>
+    </div>
+
+    <div class="section-title"><span>💞 组队与得票</span><span class="hint" id="cplHint"></span></div>
+    <div class="card table-wrap">
+      <table id="cplTable">
+        <thead><tr><th>#</th><th>组合</th><th>身份</th><th class="num">票数</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn small gold" id="cplCsv">⬇️ 导出结果 CSV</button>
+      <a class="btn small ghost" href="/couples" target="_blank">打开投票页</a>
+      <button class="btn small ghost" id="cplResetVotes">🗑 清空投票（保留名单）</button>
+      <button class="btn small danger" id="cplResetAll">🗑 清空名单 + 投票</button>
+    </div>
+  </section>
+
   <!-- ---------- 二维码 ---------- -->
   <section id="tab-qr" class="hidden">
     <div class="notice mt16">
@@ -186,6 +227,24 @@
         <button class="btn small gold" id="dlPairsQr">⬇️ 下载二维码 PNG</button>
         <a class="btn small ghost" href="/pairs" target="_blank">打开组队页</a>
         <button class="btn small ghost" id="copyPairsUrl">📋 复制链接</button>
+      </div>
+    </div>
+
+    <div class="card mt16 center">
+      <h3 style="margin-top:0">💞 按组投票二维码</h3>
+      <p class="muted" style="font-size:13.5px;margin:6px 0 16px">
+        观众按「一对儿」投票：一组一票，一台设备只能投一次，投完不能改。
+      </p>
+      <div class="qr-box" style="margin:0 auto">
+        <img id="cplQrImg" alt="按组投票二维码">
+        <div class="qr-cap">按组投票
+          <small id="cplQrUrl"></small>
+        </div>
+      </div>
+      <div class="nav">
+        <button class="btn small gold" id="dlCplQr">⬇️ 下载二维码 PNG</button>
+        <a class="btn small ghost" href="/couples" target="_blank">打开投票页</a>
+        <button class="btn small ghost" id="copyCplUrl">📋 复制链接</button>
       </div>
     </div>
 
@@ -326,7 +385,7 @@ document.querySelectorAll('[data-tab]').forEach(b => {
   b.onclick = () => {
     document.querySelectorAll('[data-tab]').forEach(x => x.classList.remove('gold'));
     b.classList.add('gold');
-    ['overview', 'roster', 'pairs', 'qr', 'settings'].forEach(t =>
+    ['overview', 'roster', 'pairs', 'couples', 'qr', 'settings'].forEach(t =>
       $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
     msg('');
     if (b.dataset.tab === 'qr') initQR();
@@ -368,6 +427,7 @@ async function refreshOverview() {
     $('updatedAt').textContent = d.generated_at;
     renderRoster(d.candidates);
     refreshPairs();
+    refreshCouples();
   } catch (e) { /* 401 已由 api() 处理 */ }
 }
 
@@ -425,6 +485,100 @@ $('pairReset').onclick = async () => {
   const d = await api('/api/admin/pairs/reset', 'POST');
   msg(d.error || d.msg, d.error ? 'err' : 'ok');
   refreshPairs();
+};
+
+/* ---------------- 按组投票 ---------------- */
+let COUPLES = [];
+
+const gTag = g => g === 'king' ? '👑 King'
+  : g === 'queen' ? '💃 Queen' : '<span class="muted">—</span>';
+
+async function refreshCouples() {
+  try {
+    const d = await api('/api/couples');
+    COUPLES = d.couples || [];
+    $('cplCount').textContent = COUPLES.length;
+    $('cplVotes').textContent = d.total_votes || 0;
+    $('cplHint').textContent = COUPLES.length ? '共 ' + COUPLES.length + ' 组' : '';
+
+    const tb = $('cplTable').querySelector('tbody');
+    if (!COUPLES.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="muted center">还没有导入组队名单</td></tr>';
+      return;
+    }
+    const max = Math.max(...COUPLES.map(c => c.votes), 1);
+    tb.innerHTML = COUPLES.map((c, i) => `<tr data-id="${c.id}">
+      <td>${i + 1}</td>
+      <td><b>${esc(c.a_name)} × ${esc(c.b_name)}</b>
+        <div class="rank-bar queen" style="max-width:160px">
+          <i style="width:${(c.votes / max * 100).toFixed(1)}%"></i></div></td>
+      <td>${gTag(c.a_gender)} · ${gTag(c.b_gender)}</td>
+      <td class="num"><b>${c.votes}</b></td>
+      <td><button class="btn small ghost" data-act="cdel" style="color:var(--red)">删除</button></td>
+    </tr>`).join('');
+
+    tb.querySelectorAll('button[data-act="cdel"]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = Number(btn.closest('tr').dataset.id);
+        const c = COUPLES.find(x => x.id === id);
+        if (!confirm(`确认删除「${c.a_name} × ${c.b_name}」？`)) return;
+        const r = await api('/api/admin/couples/' + id, 'DELETE');
+        msg(r.error || '已删除', r.error ? 'err' : 'ok');
+        refreshCouples();
+      };
+    });
+  } catch (e) { /* 忽略 */ }
+}
+
+function cplMsg(text, type) {
+  const m = $('cplMsg');
+  m.className = 'notice ' + (type || 'ok');
+  m.textContent = text;
+  m.classList.remove('hidden');
+}
+
+$('cplImport').onclick = async () => {
+  const lines = $('cplText').value.split('\n').map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return cplMsg('请先粘贴名单内容', 'err');
+  const d = await api('/api/admin/couples', 'POST', { lines });
+  if (d.error) return cplMsg(d.error, 'err');
+  let text = d.msg;
+  if (d.errors && d.errors.length) text += '（' + d.errors.join('；') + '）';
+  cplMsg(text, d.failed ? 'warn' : 'ok');
+  if (d.imported) $('cplText').value = '';
+  refreshCouples();
+};
+
+$('cplClear').onclick = () => { $('cplText').value = ''; $('cplMsg').classList.add('hidden'); };
+
+$('cplCsv').onclick = () => {
+  if (!COUPLES.length) return msg('还没有数据', 'err');
+  const rows = [['序号', '成员A', '成员B', '身份A', '身份B', '票数']];
+  COUPLES.forEach((c, i) => rows.push([i + 1, c.a_name, c.b_name,
+    c.a_gender === 'king' ? 'Dance King' : c.a_gender === 'queen' ? 'Dance Queen' : '',
+    c.b_gender === 'king' ? 'Dance King' : c.b_gender === 'queen' ? 'Dance Queen' : '',
+    c.votes]));
+  const csv = '\uFEFF' + rows.map(r => r.map(x =>
+    '"' + String(x ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'couple-votes.csv';
+  a.click();
+};
+
+$('cplResetVotes').onclick = async () => {
+  if (!confirm('确认清空全部投票？名单会保留。')) return;
+  const d = await api('/api/admin/couples/votes/reset', 'POST');
+  msg(d.error || d.msg, d.error ? 'err' : 'ok');
+  refreshCouples();
+};
+
+$('cplResetAll').onclick = async () => {
+  if (!confirm('确认清空组队名单和全部投票？此操作不可撤销！')) return;
+  if (!confirm('再次确认：真的要全部清空吗？')) return;
+  const d = await api('/api/admin/couples/reset', 'POST');
+  msg(d.error || d.msg, d.error ? 'err' : 'ok');
+  refreshCouples();
 };
 
 $('refreshBtn').onclick = refreshOverview;
@@ -596,8 +750,11 @@ let QR_READY = false, LAN_URL = '';
 function renderQR() {
   const url = ($('qrTarget').value || '').trim();
   const pairsUrl = location.origin + '/pairs';
+  const cplUrl = location.origin + '/couples';
   $('pairsQrImg').src = '/qr?data=' + encodeURIComponent(pairsUrl) + '&size=512';
   $('pairsQrUrl').textContent = pairsUrl;
+  $('cplQrImg').src = '/qr?data=' + encodeURIComponent(cplUrl) + '&size=512';
+  $('cplQrUrl').textContent = cplUrl;
   if (!url) return;
   $('qrImg').src = '/qr?data=' + encodeURIComponent(url) + '&size=512';
   $('qrImg2').src = '/qr?data=' + encodeURIComponent(url) + '&size=640';
@@ -670,6 +827,20 @@ $('copyPairsUrl').onclick = async () => {
   try {
     await navigator.clipboard.writeText(location.origin + '/pairs');
     msg('舞伴组队链接已复制', 'ok');
+  } catch (e) {
+    msg('复制失败，请手动复制', 'err');
+  }
+};
+$('dlCplQr').onclick = () => {
+  const a = document.createElement('a');
+  a.href = $('cplQrImg').src;
+  a.download = 'couple-vote-qr.png';
+  a.click();
+};
+$('copyCplUrl').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(location.origin + '/couples');
+    msg('按组投票链接已复制', 'ok');
   } catch (e) {
     msg('复制失败，请手动复制', 'err');
   }

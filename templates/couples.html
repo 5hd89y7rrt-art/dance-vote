@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>按组投票 · Dance King &amp; Dance Queen</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💞</text></svg>">
+<style>
+  .cp { text-align: center; padding-bottom: 14px; }
+  .cp .duo { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+  .cp .face {
+    width: 62px; height: 62px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 24px; font-weight: 800; color: #fff;
+    border: 3px solid rgba(255,255,255,.35);
+  }
+  .cp .names { font-size: 16.5px; font-weight: 800; margin-top: 10px; line-height: 1.5; }
+  .cp .badges { display: flex; justify-content: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; min-height: 22px; }
+  .badge-g {
+    font-size: 11.5px; padding: 3px 9px; border-radius: 999px; font-weight: 700;
+  }
+  .badge-g.king { background: rgba(34,211,238,.16); color: var(--cyan); border: 1px solid rgba(34,211,238,.45); }
+  .badge-g.queen { background: rgba(255,77,148,.16); color: var(--pink); border: 1px solid rgba(255,77,148,.45); }
+  .badge-g.none { background: rgba(255,255,255,.1); color: var(--muted); border: 1px solid var(--stroke); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="crown">💞</div>
+    <h1>舞伴 CP 投票</h1>
+    <p>按「一对儿」投票，选你最支持的一组</p>
+    <div class="badge">🎟 一组一票 · 一台设备只能投一次</div>
+  </header>
+
+  <!-- 投票 -->
+  <div id="voteArea" class="hidden">
+    <div class="notice">
+      规则：下面每一张卡片就是<b>一组舞伴</b>（可以是男×女、女×女、男×男）。<br>
+      · 你只能选 <b>1 组</b> 提交，提交后<b>不能改、不能再投</b><br>
+      · 一台手机 / 一个浏览器只能投一次
+    </div>
+
+    <div class="section-title">
+      <span>💞 候选组合</span>
+      <span class="hint" id="cpHint">请选择 1 组</span>
+    </div>
+    <div class="grid" id="cpGrid"></div>
+
+    <div id="msg" class="hidden"></div>
+
+    <div class="sticky-bar">
+      <button class="btn" id="submitBtn" disabled>请先选择一组</button>
+    </div>
+  </div>
+
+  <!-- 已投票 -->
+  <div id="doneArea" class="hidden">
+    <div class="card success">
+      <div class="emoji">🎉</div>
+      <h2>投票成功！</h2>
+      <div class="picks" id="donePicks"></div>
+      <div class="sub" id="doneTime"></div>
+      <div class="notice warn mt16">
+        这台设备已经投过票，<b>无法再投或改投</b>。下面是实时结果：
+      </div>
+    </div>
+
+    <div class="section-title"><span>📊 实时结果</span><span class="hint" id="stTotal"></span></div>
+    <div class="card" id="standings">加载中…</div>
+  </div>
+
+  <!-- 名单没导入 -->
+  <div id="emptyArea" class="hidden">
+    <div class="card center" style="padding:40px 20px">
+      <div style="font-size:52px">🗒</div>
+      <h2 style="margin:10px 0 6px">名单还没导入</h2>
+      <p class="muted" style="font-size:14px">请让管理员在后台导入舞伴名单后再来投票。</p>
+    </div>
+  </div>
+
+  <div id="loading" class="center" style="padding:50px 0;color:var(--muted)">
+    <span class="spin"></span> 加载中…
+  </div>
+
+  <footer class="foot">
+    一组一票 · 投完不可更改<br>
+    <a href="/">舞王舞后投票</a> · <a href="/pairs">舞伴组队登记</a> · <a href="/results">实时排行榜</a>
+  </footer>
+</div>
+
+<script>
+/* ---------------- 设备指纹（和投票页同一套） ---------------- */
+function getFingerprint() {
+  const p = [];
+  p.push(navigator.userAgent);
+  p.push(screen.width + 'x' + screen.height + 'x' + screen.colorDepth);
+  p.push(new Date().getTimezoneOffset());
+  p.push(navigator.language || '');
+  p.push(navigator.hardwareConcurrency || '');
+  p.push(navigator.deviceMemory || '');
+  p.push(!!navigator.maxTouchPoints);
+  p.push(navigator.platform || '');
+  try {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    ctx.textBaseline = 'top';
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#f60';
+    ctx.fillRect(0, 0, 80, 20);
+    ctx.fillStyle = '#069';
+    ctx.fillText('DanceKingQueen', 2, 15);
+    p.push(c.toDataURL());
+  } catch (e) { p.push('nocanvas'); }
+  let token = null;
+  try {
+    token = localStorage.getItem('dv_token');
+    if (!token) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+                   .map(b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('dv_token', token);
+    }
+  } catch (e) { token = 'notoken'; }
+  p.push(token);
+  return p.join('||');
+}
+
+const FP = getFingerprint();
+const $ = id => document.getElementById(id);
+let COUPLES = [], PICKED = null, VOTED_ID = null;
+
+async function api(url, data) {
+  const opt = data
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
+    : {};
+  const r = await fetch(url, opt);
+  return r.json();
+}
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, m =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+
+function hue(str) {
+  let h = 0;
+  for (const ch of String(str)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return h;
+}
+
+function face(name, gender) {
+  const h = gender === 'queen' ? (hue(name) % 50 + 320) % 360
+          : gender === 'king'  ? (hue(name) % 50 + 195) % 360
+          : hue(name);
+  return `<div class="face" style="background:linear-gradient(135deg,hsl(${h},70%,58%),hsl(${(h+45)%360},70%,47%))">${esc(name[0] || '?')}</div>`;
+}
+
+function badge(gender, name) {
+  if (gender === 'king')  return `<span class="badge-g king">👑 Dance King</span>`;
+  if (gender === 'queen') return `<span class="badge-g queen">💃 Dance Queen</span>`;
+  return `<span class="badge-g none">${esc(name)}</span>`;
+}
+
+function render() {
+  $('cpGrid').innerHTML = COUPLES.map(c => `
+    <div class="cand cp" data-id="${c.id}">
+      <div class="check">✓</div>
+      <div class="duo">${face(c.a_name, c.a_gender)}${face(c.b_name, c.b_gender)}</div>
+      <div class="names">${esc(c.a_name)}<br><span style="color:var(--gold)">×</span><br>${esc(c.b_name)}</div>
+      <div class="badges">${badge(c.a_gender, c.a_name)}${badge(c.b_gender, c.b_name)}</div>
+    </div>`).join('');
+
+  document.querySelectorAll('.cand.cp').forEach(el => {
+    el.onclick = () => {
+      document.querySelectorAll('.cand.cp').forEach(x => x.classList.remove('selected'));
+      el.classList.add('selected');
+      PICKED = Number(el.dataset.id);
+      const c = COUPLES.find(x => x.id === PICKED);
+      $('submitBtn').disabled = false;
+      $('submitBtn').textContent = `确认投给：${c.a_name} × ${c.b_name}`;
+      $('cpHint').textContent = '已选 ✓';
+    };
+  });
+}
+
+function renderStandings(myId) {
+  const list = COUPLES.slice().sort((a, b) => b.votes - a.votes);
+  const max = Math.max(...list.map(c => c.votes), 1);
+  const total = list.reduce((s, c) => s + c.votes, 0) || 1;
+  $('stTotal').textContent = total + ' 票';
+  $('standings').innerHTML = list.map((c, i) => {
+    const cls = i < 3 ? `no top${i + 1}` : 'no';
+    const mine = c.id === myId ? ' style="background:rgba(255,209,102,.12)"' : '';
+    return `<div class="row"${mine}>
+      <div class="${cls}">${i + 1}</div>
+      <div class="who">
+        <b>${esc(c.a_name)} × ${esc(c.b_name)}</b>
+        <span>${c.id === myId ? '👉 你投的这一组' : '&nbsp;'}</span>
+        <div class="rank-bar queen"><i style="width:${(c.votes / max * 100).toFixed(1)}%"></i></div>
+      </div>
+      <div>
+        <div class="num" style="color:var(--pink)">${c.votes} 票</div>
+        <div class="pct">${(c.votes / total * 100).toFixed(1)}%</div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function showMsg(text, type) {
+  const m = $('msg');
+  m.className = 'notice ' + (type || '');
+  m.textContent = text;
+  m.classList.remove('hidden');
+}
+
+async function submit() {
+  if (!PICKED) return;
+  const btn = $('submitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> 提交中…';
+  try {
+    const res = await api('/api/couples', { fp: FP, couple_id: PICKED });
+    if (res.ok) {
+      await loadStatus();
+      confetti();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      showMsg(res.error || '投票失败，请重试', 'err');
+      btn.disabled = false;
+      const c = COUPLES.find(x => x.id === PICKED);
+      btn.textContent = `确认投给：${c.a_name} × ${c.b_name}`;
+      if (res.error && res.error.indexOf('已经投过') > -1) loadStatus();
+    }
+  } catch (e) {
+    showMsg('网络异常，请稍后重试', 'err');
+    btn.disabled = false;
+    const c = COUPLES.find(x => x.id === PICKED);
+    if (c) btn.textContent = `确认投给：${c.a_name} × ${c.b_name}`;
+  }
+}
+
+async function loadStatus(retry) {
+  try {
+    const st = await api('/api/couples/status', { fp: FP });
+    if (st.voted) {
+      $('voteArea').classList.add('hidden');
+      $('emptyArea').classList.add('hidden');
+      $('doneArea').classList.remove('hidden');
+      $('donePicks').textContent = `💞 ${st.a_name} × ${st.b_name}`;
+      $('doneTime').textContent = '投票时间：' + (st.created_at || '');
+      VOTED_ID = st.couple_id;
+      await refresh(true);
+      return true;
+    }
+    return false;
+  } catch (e) {
+    if (!retry) return await loadStatus(true);
+    return false;
+  }
+}
+
+async function refresh(showStandings) {
+  try {
+    const d = await api('/api/couples');
+    COUPLES = d.couples || [];
+    if (!COUPLES.length) {
+      $('loading').classList.add('hidden');
+      $('voteArea').classList.add('hidden');
+      $('doneArea').classList.add('hidden');
+      $('emptyArea').classList.remove('hidden');
+      return false;
+    }
+    render();
+    if (showStandings) renderStandings(VOTED_ID);
+    return true;
+  } catch (e) {
+    $('loading').textContent = '加载失败，请刷新重试';
+    return false;
+  }
+}
+
+async function boot() {
+  const has = await refresh(false);
+  $('loading').classList.add('hidden');
+  if (!has) return;
+  const voted = await loadStatus();
+  if (!voted) $('voteArea').classList.remove('hidden');
+}
+
+function confetti() {
+  const colors = ['#ffd166', '#ff4d94', '#8b5cf6', '#22d3ee', '#34d399'];
+  for (let i = 0; i < 70; i++) {
+    const d = document.createElement('i');
+    d.style.cssText = `position:fixed;z-index:99;top:-14px;left:${Math.random() * 100}vw;
+      width:8px;height:13px;border-radius:2px;pointer-events:none;
+      background:${colors[i % colors.length]};
+      transform:rotate(${Math.random() * 360}deg);
+      transition:transform 1.6s cubic-bezier(.2,.7,.4,1), top 1.6s ease-in;`;
+    document.body.appendChild(d);
+    requestAnimationFrame(() => {
+      d.style.top = (60 + Math.random() * 45) + 'vh';
+      d.style.transform = `rotate(${Math.random() * 900}deg)`;
+    });
+    setTimeout(() => d.remove(), 1800);
+  }
+}
+
+$('submitBtn').onclick = submit;
+boot();
+</script>
+</body>
+</html>
