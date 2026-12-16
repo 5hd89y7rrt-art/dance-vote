@@ -98,6 +98,14 @@ def init_db():
                 key   TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS pairs(
+                id         INTEGER PRIMARY KEY AUTOINCREMENT,
+                device     TEXT NOT NULL UNIQUE,   -- 一台设备只能提交一次
+                name       TEXT NOT NULL UNIQUE,   -- 同一个人只能出现一次
+                partner    TEXT NOT NULL UNIQUE,   -- 舞伴确定后不能再被选
+                ip         TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
         if conn.execute("SELECT 1 FROM settings WHERE key='secret'").fetchone() is None:
@@ -289,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(os.path.join(TEMPLATE_DIR, "vote.html"), "text/html; charset=utf-8", cache=False)
         if path == "/results":
             return self.send_file(os.path.join(TEMPLATE_DIR, "results.html"), "text/html; charset=utf-8", cache=False)
+        if path == "/pairs":
+            return self.send_file(os.path.join(TEMPLATE_DIR, "pairs.html"), "text/html; charset=utf-8", cache=False)
         if path == "/admin":
             return self.send_file(os.path.join(TEMPLATE_DIR, "admin.html"), "text/html; charset=utf-8", cache=False)
 
@@ -300,6 +310,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/results":
             return self.send_json(self.results_payload())
+
+        if path == "/api/pairs":
+            return self.send_json(self.pairs_payload())
 
         if path in ("/healthz", "/health"):
             return self.send_json({"ok": True, "service": "dance-vote"})
@@ -359,6 +372,21 @@ class Handler(BaseHTTPRequestHandler):
                 voter = sha(get_setting(conn, "secret") + fp)
             return self.send_json(self.vote_status(voter))
 
+        if path == "/api/pairs/status":
+            body = read_json(self) or {}
+            fp = str(body.get("fp") or "")[:512]
+            if not fp:
+                return self.send_json({"joined": False})
+            with db() as conn:
+                voter = sha(get_setting(conn, "secret") + "pairs:" + fp)
+                row = conn.execute(
+                    "SELECT name, partner, created_at FROM pairs WHERE device=?",
+                    (voter,)).fetchone()
+            return self.send_json({"joined": bool(row), **(dict(row) if row else {})})
+
+        if path == "/api/pairs":
+            return self.handle_pair()
+
         # ---- admin ----
         if path == "/api/admin/login":
             return self.handle_login()
@@ -386,6 +414,12 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("DELETE FROM votes")
                 conn.commit()
             return self.send_json({"ok": True, "msg": "已清空全部投票"})
+        if path == "/api/admin/pairs/reset":
+            with _db_lock, db() as conn:
+                conn.execute("DELETE FROM pairs")
+                conn.commit()
+            return self.send_json({"ok": True, "msg": "已清空舞伴名单"})
+
         if path == "/api/admin/password":
             body = read_json(self) or {}
             pw = (body.get("password") or "").strip()
@@ -411,6 +445,14 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if not self.is_admin():
             return self.send_json({"error": "未登录或登录已过期"}, 401)
+
+        m = re.match(r"^/api/admin/pairs/(\d+)$", u.path)
+        if m:
+            with _db_lock, db() as conn:
+                conn.execute("DELETE FROM pairs WHERE id=?", (int(m.group(1)),))
+                conn.commit()
+            return self.send_json({"ok": True})
+
         m = re.match(r"^/api/admin/candidates/(\d+)$", u.path)
         if not m:
             return self.send_json({"error": "not found"}, 404)
@@ -570,6 +612,75 @@ class Handler(BaseHTTPRequestHandler):
         if not row:
             return self.send_json({"error": "候选人不存在"}, 404)
         return self.send_json({"ok": True, "candidate": dict(row)})
+
+    # ---- 舞伴组队 ----
+    @staticmethod
+    def _name_key(s):
+        """姓名归一化：去掉所有空格并转小写，避免 '沈 昱' 和 '沈昱' 绕过唯一性。"""
+        return re.sub(r"\s+", "", str(s)).lower()
+
+    def handle_pair(self):
+        ip = client_ip(self)
+        now = time.time()
+        key = f"pairs:{ip}"
+        hits = [t for t in _ip_attempts.get(key, []) if now - t < 3600]
+        if len(hits) >= 20:
+            return self.send_json({"error": "操作过于频繁，请稍后再试"}, 429)
+        hits.append(now)
+        _ip_attempts[key] = hits
+
+        body = read_json(self) or {}
+        fp = str(body.get("fp") or "")[:512]
+        name = re.sub(r"\s+", " ", str(body.get("name") or "")).strip()
+        partner = re.sub(r"\s+", " ", str(body.get("partner") or "")).strip()
+
+        if not fp or len(fp) < 10:
+            return self.send_json({"error": "设备标识缺失，请刷新页面重试"}, 400)
+        if not name or not partner:
+            return self.send_json({"error": "请把自己和舞伴的名字都填上"}, 400)
+        if len(name) > 20 or len(partner) > 20:
+            return self.send_json({"error": "名字太长了（最多 20 个字）"}, 400)
+
+        nk, pk = self._name_key(name), self._name_key(partner)
+        if nk == pk:
+            return self.send_json({"error": "不能和自己组队哦"}, 400)
+
+        with _db_lock, db() as conn:
+            secret = get_setting(conn, "secret")
+            device = sha(secret + "pairs:" + fp)
+
+            if conn.execute("SELECT 1 FROM pairs WHERE device=?", (device,)).fetchone():
+                return self.send_json({"error": "这台设备已经登记过了，不能重复提交"}, 409)
+
+            rows = conn.execute("SELECT name, partner FROM pairs").fetchall()
+            names = {self._name_key(r["name"]) for r in rows}
+            partners = {self._name_key(r["partner"]) for r in rows}
+
+            if nk in names:
+                return self.send_json({"error": f"「{name}」已经报过名了，不能重复"}, 409)
+            if nk in partners:
+                return self.send_json({"error": f"「{name}」已经是别人的舞伴了"}, 409)
+            if pk in names:
+                return self.send_json({"error": f"「{partner}」已经报过名了，不能再当舞伴"}, 409)
+            if pk in partners:
+                return self.send_json({"error": f"「{partner}」已经被选走了，先到先得"}, 409)
+
+            try:
+                conn.execute(
+                    "INSERT INTO pairs(device,name,partner,ip,created_at) VALUES(?,?,?,?,?)",
+                    (device, name, partner, ip, now_iso()))
+                conn.commit()
+            except sqlite3.IntegrityError:
+                return self.send_json({"error": "重复提交：名字或舞伴已存在"}, 409)
+
+        print(f"[pair] {now_iso()}  {name} × {partner}  ip={ip}", flush=True)
+        return self.send_json({"ok": True, "name": name, "partner": partner})
+
+    def pairs_payload(self):
+        with db() as conn:
+            rows = conn.execute(
+                "SELECT id,name,partner,created_at FROM pairs ORDER BY id").fetchall()
+        return {"total": len(rows), "pairs": [dict(r) for r in rows]}
 
     def results_payload(self):
         with db() as conn:

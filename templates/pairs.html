@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>舞伴组队登记 · Dance King &amp; Dance Queen</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💃</text></svg>">
+</head>
+<body>
+<div class="wrap">
+
+  <header class="hero">
+    <div class="crown">💃🕺</div>
+    <h1>舞伴组队登记</h1>
+    <p>填上你和你舞伴的名字，一组一组来</p>
+    <div class="badge">🎟 一人一组 · 确定后不可更改</div>
+  </header>
+
+  <!-- 登记表单 -->
+  <div id="formArea" class="hidden">
+    <div class="notice">
+      规则：每个人只能登记 <b>1 组</b>（自己 + 1 位舞伴）；<br>
+      · 同一台手机只能提交一次<br>
+      · 名字提交后<b>不可修改</b><br>
+      · <b>舞伴先到先得</b>——被别人选走的名字不能再选
+    </div>
+
+    <div class="card mt16">
+      <label>你的名字 *</label>
+      <input id="myName" maxlength="20" placeholder="如：张三" autocomplete="off">
+      <label>你舞伴的名字 *</label>
+      <input id="partnerName" maxlength="20" placeholder="如：李四" autocomplete="off">
+      <div id="msg" class="hidden"></div>
+      <div class="mt16">
+        <button class="btn" id="submitBtn">确认组队，提交后不能改</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 已登记 -->
+  <div id="doneArea" class="hidden">
+    <div class="card success">
+      <div class="emoji">🤝</div>
+      <h2>组队成功！</h2>
+      <div class="picks" id="donePicks"></div>
+      <div class="sub" id="doneTime"></div>
+      <div class="notice warn mt16">
+        这一组已经锁定，<b>不能再改，也不会被别人重复选</b>。把下面的名单发到班群，让大家都能看到。
+      </div>
+      <div class="btn-row">
+        <a class="btn gold" href="#list">查看组队名单</a>
+      </div>
+    </div>
+  </div>
+
+  <div id="loading" class="center" style="padding:50px 0;color:var(--muted)">
+    <span class="spin"></span> 加载中…
+  </div>
+
+  <!-- 名单 -->
+  <div class="section-title" id="list">
+    <span>📋 已组队名单</span>
+    <span class="hint" id="pairTotal">0 组</span>
+  </div>
+  <div class="card" id="pairList">加载中…</div>
+
+  <footer class="foot">
+    每人只能登记一次 · 舞伴先到先得<br>
+    <a href="/">舞王舞后投票</a> · <a href="/results">实时排行榜</a> · <a href="/admin">管理后台</a>
+  </footer>
+</div>
+
+<script>
+/* ---------------- 设备指纹（和投票页同一套，保证一人一组） ---------------- */
+function getFingerprint() {
+  const p = [];
+  p.push(navigator.userAgent);
+  p.push(screen.width + 'x' + screen.height + 'x' + screen.colorDepth);
+  p.push(new Date().getTimezoneOffset());
+  p.push(navigator.language || '');
+  p.push(navigator.hardwareConcurrency || '');
+  p.push(navigator.deviceMemory || '');
+  p.push(!!navigator.maxTouchPoints);
+  p.push(navigator.platform || '');
+  try {
+    const c = document.createElement('canvas');
+    const ctx = c.getContext('2d');
+    ctx.textBaseline = 'top';
+    ctx.font = '14px Arial';
+    ctx.fillStyle = '#f60';
+    ctx.fillRect(0, 0, 80, 20);
+    ctx.fillStyle = '#069';
+    ctx.fillText('DanceKingQueen', 2, 15);
+    p.push(c.toDataURL());
+  } catch (e) { p.push('nocanvas'); }
+  let token = null;
+  try {
+    token = localStorage.getItem('dv_token');
+    if (!token) {
+      token = Array.from(crypto.getRandomValues(new Uint8Array(16)))
+                   .map(b => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('dv_token', token);
+    }
+  } catch (e) { token = 'notoken'; }
+  p.push(token);
+  return p.join('||');
+}
+
+const FP = getFingerprint();
+const $ = id => document.getElementById(id);
+
+async function api(url, data) {
+  const opt = data
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
+    : {};
+  const r = await fetch(url, opt);
+  return r.json();
+}
+
+function showMsg(text, type) {
+  const m = $('msg');
+  m.className = 'notice ' + (type || '');
+  m.textContent = text;
+  m.classList.remove('hidden');
+}
+
+function renderList(pairs) {
+  $('pairTotal').textContent = pairs.length + ' 组';
+  if (!pairs.length) {
+    $('pairList').innerHTML = '<div class="muted center" style="padding:20px">还没有人登记，快来抢第一个！</div>';
+    return;
+  }
+  $('pairList').innerHTML = pairs.map((p, i) => `
+    <div class="row">
+      <div class="no ${i < 3 ? 'top' + (i + 1) : ''}">${i + 1}</div>
+      <div class="who">
+        <b>${esc(p.name)} <span style="display:inline;color:var(--gold)">×</span> ${esc(p.partner)}</b>
+        <span>${esc(p.created_at)}</span>
+      </div>
+    </div>`).join('');
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+}
+
+async function refreshList() {
+  try {
+    const d = await api('/api/pairs');
+    renderList(d.pairs || []);
+  } catch (e) { /* 忽略，稍后重试 */ }
+}
+
+function showDone(name, partner, time) {
+  $('formArea').classList.add('hidden');
+  $('doneArea').classList.remove('hidden');
+  $('donePicks').textContent = `${name}  ×  ${partner}`;
+  $('doneTime').textContent = '登记时间：' + (time || new Date().toLocaleString('zh-CN'));
+}
+
+async function loadStatus(retry) {
+  try {
+    const st = await api('/api/pairs/status', { fp: FP });
+    if (st.joined) { showDone(st.name, st.partner, st.created_at); return true; }
+    return false;
+  } catch (e) {
+    if (!retry) return await loadStatus(true);
+    return false;
+  }
+}
+
+async function submit() {
+  const name = $('myName').value.trim();
+  const partner = $('partnerName').value.trim();
+  if (!name || !partner) { showMsg('两个名字都要填哦', 'err'); return; }
+
+  const btn = $('submitBtn');
+  btn.disabled = true;
+  btn.innerHTML = '<span class="spin"></span> 提交中…';
+  try {
+    const res = await api('/api/pairs', { fp: FP, name, partner });
+    if (res.ok) {
+      showDone(res.name, res.partner);
+      confetti();
+      refreshList();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      showMsg(res.error || '提交失败，请重试', 'err');
+      btn.disabled = false;
+      btn.textContent = '确认组队，提交后不能改';
+      if (res.error && res.error.indexOf('已经') > -1) loadStatus(true);
+    }
+  } catch (e) {
+    showMsg('网络异常，请稍后重试', 'err');
+    btn.disabled = false;
+    btn.textContent = '确认组队，提交后不能改';
+  }
+}
+
+async function boot() {
+  const joined = await loadStatus();
+  if (!joined) {
+    $('loading').classList.add('hidden');
+    $('formArea').classList.remove('hidden');
+  } else {
+    $('loading').classList.add('hidden');
+  }
+  refreshList();
+  setInterval(refreshList, 8000);
+}
+
+function confetti() {
+  const colors = ['#ffd166', '#ff4d94', '#8b5cf6', '#22d3ee', '#34d399'];
+  for (let i = 0; i < 70; i++) {
+    const d = document.createElement('i');
+    d.style.cssText = `position:fixed;z-index:99;top:-14px;left:${Math.random() * 100}vw;
+      width:8px;height:13px;border-radius:2px;pointer-events:none;
+      background:${colors[i % colors.length]};
+      transform:rotate(${Math.random() * 360}deg);
+      transition:transform 1.6s cubic-bezier(.2,.7,.4,1), top 1.6s ease-in;`;
+    document.body.appendChild(d);
+    requestAnimationFrame(() => {
+      d.style.top = (60 + Math.random() * 45) + 'vh';
+      d.style.transform = `rotate(${Math.random() * 900}deg)`;
+    });
+    setTimeout(() => d.remove(), 1800);
+  }
+}
+
+$('submitBtn').onclick = submit;
+boot();
+</script>
+</body>
+</html>

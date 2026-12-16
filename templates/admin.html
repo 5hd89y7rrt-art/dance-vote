@@ -34,6 +34,7 @@
     <div class="nav">
       <button class="btn small ghost" data-tab="overview">📊 概览</button>
       <button class="btn small ghost" data-tab="roster">📋 名单管理</button>
+      <button class="btn small ghost" data-tab="pairs">🤝 舞伴</button>
       <button class="btn small ghost" data-tab="qr">📱 二维码</button>
       <button class="btn small ghost" data-tab="settings">⚙️ 设置</button>
       <a class="btn small ghost" href="/results">公开排行</a>
@@ -112,6 +113,33 @@
     <p class="muted" style="font-size:12.5px">已有票数的候选人无法删除（可设为隐藏，隐藏后不再出现在投票页）。</p>
   </section>
 
+  <!-- ---------- 舞伴组队 ---------- -->
+  <section id="tab-pairs" class="hidden">
+    <div class="notice mt16">
+      观众在 <b><span class="mono">/pairs</span></b> 页面填「自己 + 舞伴」提交，一组锁定后<b>不可修改</b>，
+      舞伴先到先得。这里是全部登记记录。
+    </div>
+
+    <div class="stats mt16">
+      <div class="stat gold"><div class="v" id="pTotal">0</div><div class="k">已组队组数</div></div>
+      <div class="stat cyan"><div class="v" id="pPeople">0</div><div class="k">涉及人数</div></div>
+    </div>
+
+    <div class="section-title"><span>📋 组队名单</span><span class="hint" id="pHint"></span></div>
+    <div class="card table-wrap">
+      <table id="pairTable">
+        <thead><tr><th>#</th><th>自己</th><th>舞伴</th><th>登记时间</th><th>操作</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <div class="btn-row">
+      <button class="btn small gold" id="pairCsv">⬇️ 导出名单 CSV</button>
+      <a class="btn small ghost" href="/pairs" target="_blank">打开组队页</a>
+      <button class="btn small danger" id="pairReset">🗑 清空全部登记</button>
+    </div>
+  </section>
+
   <!-- ---------- 二维码 ---------- -->
   <section id="tab-qr" class="hidden">
     <div class="notice mt16">
@@ -140,6 +168,24 @@
         <button class="btn small gold" id="dlQr">⬇️ 下载二维码 PNG</button>
         <button class="btn small ghost" onclick="window.print()">🖨 打印 / 存为 PDF</button>
         <button class="btn small ghost" id="copyUrl">📋 复制投票链接</button>
+      </div>
+    </div>
+
+    <div class="card mt16 center">
+      <h3 style="margin-top:0">💃 舞伴组队二维码</h3>
+      <p class="muted" style="font-size:13.5px;margin:6px 0 16px">
+        发到班群，让大家填「自己 + 舞伴」，一组锁定后不可改，舞伴先到先得。
+      </p>
+      <div class="qr-box" style="margin:0 auto">
+        <img id="pairsQrImg" alt="舞伴组队二维码">
+        <div class="qr-cap">舞伴组队
+          <small id="pairsQrUrl"></small>
+        </div>
+      </div>
+      <div class="nav">
+        <button class="btn small gold" id="dlPairsQr">⬇️ 下载二维码 PNG</button>
+        <a class="btn small ghost" href="/pairs" target="_blank">打开组队页</a>
+        <button class="btn small ghost" id="copyPairsUrl">📋 复制链接</button>
       </div>
     </div>
 
@@ -280,7 +326,7 @@ document.querySelectorAll('[data-tab]').forEach(b => {
   b.onclick = () => {
     document.querySelectorAll('[data-tab]').forEach(x => x.classList.remove('gold'));
     b.classList.add('gold');
-    ['overview', 'roster', 'qr', 'settings'].forEach(t =>
+    ['overview', 'roster', 'pairs', 'qr', 'settings'].forEach(t =>
       $('tab-' + t).classList.toggle('hidden', t !== b.dataset.tab));
     msg('');
     if (b.dataset.tab === 'qr') initQR();
@@ -321,8 +367,65 @@ async function refreshOverview() {
     $('ovQueenHint').textContent = queens.length + ' 人';
     $('updatedAt').textContent = d.generated_at;
     renderRoster(d.candidates);
+    refreshPairs();
   } catch (e) { /* 401 已由 api() 处理 */ }
 }
+
+/* ---------------- 舞伴组队 ---------------- */
+let PAIRS = [];
+
+async function refreshPairs() {
+  try {
+    const d = await api('/api/pairs');
+    PAIRS = d.pairs || [];
+    $('pTotal').textContent = PAIRS.length;
+    $('pPeople').textContent = PAIRS.length * 2;
+    $('pHint').textContent = PAIRS.length ? '共 ' + PAIRS.length + ' 组' : '';
+    const tb = $('pairTable').querySelector('tbody');
+    if (!PAIRS.length) {
+      tb.innerHTML = '<tr><td colspan="5" class="muted center">还没有人登记</td></tr>';
+      return;
+    }
+    tb.innerHTML = PAIRS.map((p, i) => `<tr data-id="${p.id}">
+      <td>${i + 1}</td>
+      <td><b>${esc(p.name)}</b></td>
+      <td><b style="color:var(--gold)">${esc(p.partner)}</b></td>
+      <td class="muted">${esc(p.created_at)}</td>
+      <td><button class="btn small ghost" data-act="pdel" style="color:var(--red)">删除</button></td>
+    </tr>`).join('');
+
+    tb.querySelectorAll('button[data-act="pdel"]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = Number(btn.closest('tr').dataset.id);
+        const row = PAIRS.find(x => x.id === id);
+        if (!confirm(`确认删除「${row.name} × ${row.partner}」？删除后 TA 可以重新登记。`)) return;
+        const d2 = await api('/api/admin/pairs/' + id, 'DELETE');
+        msg(d2.error || '已删除', d2.error ? 'err' : 'ok');
+        refreshPairs();
+      };
+    });
+  } catch (e) { /* 忽略 */ }
+}
+
+$('pairCsv').onclick = () => {
+  if (!PAIRS.length) return msg('还没有登记数据', 'err');
+  const rows = [['序号', '自己', '舞伴', '登记时间']];
+  PAIRS.forEach((p, i) => rows.push([i + 1, p.name, p.partner, p.created_at]));
+  const csv = '\uFEFF' + rows.map(r => r.map(x =>
+    '"' + String(x ?? '').replace(/"/g, '""') + '"').join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'dance-partners.csv';
+  a.click();
+};
+
+$('pairReset').onclick = async () => {
+  if (!confirm('确认清空全部舞伴登记？此操作不可撤销！')) return;
+  if (!confirm(`再次确认：真的要清空 ${PAIRS.length} 组登记吗？`)) return;
+  const d = await api('/api/admin/pairs/reset', 'POST');
+  msg(d.error || d.msg, d.error ? 'err' : 'ok');
+  refreshPairs();
+};
 
 $('refreshBtn').onclick = refreshOverview;
 
@@ -492,6 +595,9 @@ let QR_READY = false, LAN_URL = '';
 
 function renderQR() {
   const url = ($('qrTarget').value || '').trim();
+  const pairsUrl = location.origin + '/pairs';
+  $('pairsQrImg').src = '/qr?data=' + encodeURIComponent(pairsUrl) + '&size=512';
+  $('pairsQrUrl').textContent = pairsUrl;
   if (!url) return;
   $('qrImg').src = '/qr?data=' + encodeURIComponent(url) + '&size=512';
   $('qrImg2').src = '/qr?data=' + encodeURIComponent(url) + '&size=640';
@@ -554,6 +660,20 @@ $('copyUrl').onclick = async () => {
     msg('复制失败，请手动复制', 'err');
   }
 };
+$('dlPairsQr').onclick = () => {
+  const a = document.createElement('a');
+  a.href = $('pairsQrImg').src;
+  a.download = 'dance-partners-qr.png';
+  a.click();
+};
+$('copyPairsUrl').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(location.origin + '/pairs');
+    msg('舞伴组队链接已复制', 'ok');
+  } catch (e) {
+    msg('复制失败，请手动复制', 'err');
+  }
+};
 
 /* ---------------- 设置 ---------------- */
 $('pwBtn').onclick = async () => {
@@ -570,8 +690,8 @@ async function boot() {
   if (/onrender\.com$|onrender\.io$/.test(location.hostname)) {
     const m = $('tabMsg');
     m.className = 'notice warn';
-    m.innerHTML = '⚠️ 当前跑在 <b>Render 免费版</b>：磁盘是易失的，服务重启或重新部署会<b>清空票数</b>。' +
-      '正式投票期间请勤点「导出统计 CSV」备份；重要活动建议用本地版（局域网/公网隧道）。';
+    m.innerHTML = '⚠️ 当前跑在 <b>Render 免费版</b>：磁盘是易失的，服务重启或重新部署会<b>清空票数和组队名单</b>。' +
+      '正式活动期间请勤点「导出 CSV」备份；重要活动建议用本地版（局域网/公网隧道）。';
     m.classList.remove('hidden');
   }
 }
