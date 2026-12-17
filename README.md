@@ -70,8 +70,14 @@ cd dance-vote
 
 **免费版三个注意**：
 1. **闲置会休眠**——超过约 15 分钟没人访问就睡了，下次打开要等 50 秒左右才出来；
-2. **磁盘易失**——服务重启或重新部署会**清空票数**，所以后台概览页有常驻黄色警告，正式投票期间请勤点「导出统计 CSV」备份；
+2. **磁盘易失 → 已用私有仓库自动持久化**：Render 免费版本地磁盘在休眠/重启/重新部署后会清空，
+   所以服务会把 `data.db` 和 `uploads/` 自动同步到一个 **GitHub 私有仓库**
+   `5hd89y7rrt-art/dance-vote-data`（启动时先拉取恢复，运行中每秒检查变动自动提交）。
+   需要给 Render 服务设置环境变量 `GITHUB_TOKEN`（对该私有仓库有 Contents 读写权限）。
+   设置后后台顶部会显示绿色「已开启自动备份」；活动结束后仍建议导出 CSV 留档；
 3. 网址固定不变，二维码可以提前印好，**观众用任何网络都能投**，不依赖你的电脑。
+
+> 本地运行（未设置 `GITHUB_TOKEN`）时不启用云同步，只写本地 `data.db`，行为与以前一致。
 
 ---
 
@@ -148,6 +154,7 @@ cd dance-vote
 ```
 dance-vote/
 ├── server.py            # HTTP 服务 + 全部 API（标准库）
+├── sync_store.py        # GitHub 私有仓库自动持久化（Render 免费版防数据丢失）
 ├── data.db              # SQLite 数据库（candidates / votes / settings）
 ├── public_url.txt       # 当前公网地址（由公网版启动脚本写入）
 ├── requirements.txt

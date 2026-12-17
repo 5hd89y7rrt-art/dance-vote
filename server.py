@@ -44,6 +44,7 @@ RATE_LIMIT = 40              # 单 IP 每小时最多尝试次数
 _db_lock = threading.Lock()
 _sessions = {}               # admin token -> expire ts
 _ip_attempts = {}            # ip -> [timestamps]
+SYNC_ACTIVE = False          # 是否已启用 GitHub 私有仓库自动备份
 
 SEED_QUEEN = [
     ("赵灵儿", "爵士编舞师"),
@@ -336,7 +337,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(self.couples_payload())
 
         if path in ("/healthz", "/health"):
-            return self.send_json({"ok": True, "service": "dance-vote"})
+            return self.send_json({"ok": True, "service": "dance-vote",
+                                   "sync": SYNC_ACTIVE})
 
         if path == "/api/lan":
             return self.send_json({"lan_ip": lan_ip(), "port": SERVER_PORT,
@@ -927,7 +929,7 @@ def mimetypes_guess(path):
 
 
 def main():
-    global SERVER_PORT
+    global SERVER_PORT, SYNC_ACTIVE
     ap = argparse.ArgumentParser(description="Dance King / Dance Queen 扫码投票")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--host", default="0.0.0.0")
@@ -936,7 +938,41 @@ def main():
     SERVER_PORT = int(os.environ.get("PORT") or args.port)
 
     os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+    # ---- 启动时先从 GitHub 私有仓库拉取数据（Render 免费版磁盘是临时的）----
+    sync = None
+    token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+    if token:
+        from sync_store import SyncManager
+        sync = SyncManager(DB_PATH, UPLOAD_DIR, token=token)
+        last_err = None
+        restored = False
+        for attempt in range(1, 4):
+            try:
+                restored = sync.pull_on_startup()
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                print(f"[sync] 启动拉取数据失败（第 {attempt} 次）: {e}", flush=True)
+                if attempt < 3:
+                    time.sleep(3)
+        if last_err is not None:
+            print("[sync] 无法从 GitHub 私有仓库恢复数据，为避免覆盖远端数据，服务暂不启动。"
+                  "请检查 GITHUB_TOKEN / DATA_REPO 配置。", flush=True)
+            raise SystemExit(1)
+        if restored:
+            print(f"[sync] 已从 GitHub 私有仓库恢复数据：{sync.store.repo}", flush=True)
+        else:
+            print(f"[sync] 私有仓库暂无数据，将上传初始数据：{sync.store.repo}", flush=True)
+    else:
+        print("[sync] 未设置 GITHUB_TOKEN：本地模式，不启用 GitHub 自动备份", flush=True)
+
     init_db()
+
+    if sync is not None:
+        sync.start()
+        SYNC_ACTIVE = True
 
     httpd = ThreadingHTTPServer((args.host, SERVER_PORT), Handler)
     httpd.daemon_threads = True
@@ -948,9 +984,28 @@ def main():
     print(f"    公网访问   {pub + '/' if pub else '（未开启公网，先运行 启动-公网版.command）'}", flush=True)
     print(f"    排行榜     http://localhost:{SERVER_PORT}/results", flush=True)
     print(f"    管理后台   http://localhost:{SERVER_PORT}/admin  (默认密码 admin123)\n", flush=True)
+
+    import signal
+
+    def _ask_shutdown(*_args):
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _ask_shutdown)
+        except Exception:
+            pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
+        pass
+    finally:
+        if sync is not None:
+            sync.stop()
+            try:
+                sync.sync_once()      # 退出前最后再同步一次
+            except Exception as e:
+                print(f"[sync] 退出前最后一次备份失败: {e}", flush=True)
         print("\n已停止")
 
 

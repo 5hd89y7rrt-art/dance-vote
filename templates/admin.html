@@ -857,14 +857,22 @@ $('pwBtn').onclick = async () => {
 async function boot() {
   await refreshOverview();
   initQR();
-  // 托管在 Render 免费版：磁盘易失，重启/重新部署会清空票数
-  if (/onrender\.com$|onrender\.io$/.test(location.hostname)) {
+  // Render 免费版磁盘易失：开启 GitHub 私有仓库自动备份后数据就不会丢
+  try {
+    const h = await (await fetch('/healthz')).json();
     const m = $('tabMsg');
-    m.className = 'notice warn';
-    m.innerHTML = '⚠️ 当前跑在 <b>Render 免费版</b>：磁盘是易失的，服务重启或重新部署会<b>清空票数和组队名单</b>。' +
-      '正式活动期间请勤点「导出 CSV」备份；重要活动建议用本地版（局域网/公网隧道）。';
-    m.classList.remove('hidden');
-  }
+    if (h.sync) {
+      m.className = 'notice ok';
+      m.innerHTML = '✅ 已开启 <b>GitHub 私有仓库自动备份</b>：投票、组队、名单的每次变动都会自动保存，' +
+        '服务休眠、重启或重新部署都不会丢数据。活动结束后仍建议在后台导出 CSV 留档。';
+      m.classList.remove('hidden');
+    } else if (/onrender\.com$|onrender\.io$/.test(location.hostname)) {
+      m.className = 'notice warn';
+      m.innerHTML = '⚠️ 当前跑在 <b>Render 免费版</b> 且未开启自动备份：服务重启、休眠或重新部署会<b>清空数据</b>。' +
+        '正式活动期间请勤点「导出 CSV」备份。';
+      m.classList.remove('hidden');
+    }
+  } catch (e) { /* 忽略 */ }
 }
 setInterval(() => { if (!$('mainView').classList.contains('hidden')) refreshOverview(); }, 5000);
 
