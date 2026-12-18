@@ -74,7 +74,7 @@ def db():
     return conn
 
 
-def init_db():
+def init_db(seed_if_empty=True):
     with _db_lock, db() as conn:
         conn.executescript(
             """
@@ -133,7 +133,7 @@ def init_db():
         if conn.execute("SELECT 1 FROM settings WHERE key='pairs_open'").fetchone() is None:
             # 默认关闭，管理员在后台「舞伴」页手动开放
             conn.execute("INSERT INTO settings(key,value) VALUES('pairs_open','0')")
-        if conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0:
+        if conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0 and seed_if_empty:
             for i, (n, t) in enumerate(SEED_KING):
                 conn.execute(
                     "INSERT INTO candidates(gender,name,title,photo,sort) VALUES(?,?,?,?,?)",
@@ -987,7 +987,7 @@ def main():
     else:
         print("[sync] 未设置 GITHUB_TOKEN：本地模式，不启用 GitHub 自动备份", flush=True)
 
-    init_db()
+    init_db(seed_if_empty=not os.path.exists(DB_PATH))
 
     if sync is not None:
         sync.start()
