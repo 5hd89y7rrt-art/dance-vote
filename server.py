@@ -130,6 +130,9 @@ def init_db():
                          (secrets.token_hex(32),))
         if conn.execute("SELECT 1 FROM settings WHERE key='admin_pass'").fetchone() is None:
             conn.execute("INSERT INTO settings(key,value) VALUES('admin_pass','admin123')")
+        if conn.execute("SELECT 1 FROM settings WHERE key='pairs_open'").fetchone() is None:
+            # 默认关闭，管理员在后台「舞伴」页手动开放
+            conn.execute("INSERT INTO settings(key,value) VALUES('pairs_open','0')")
         if conn.execute("SELECT COUNT(*) c FROM candidates").fetchone()["c"] == 0:
             for i, (n, t) in enumerate(SEED_KING):
                 conn.execute(
@@ -459,6 +462,18 @@ class Handler(BaseHTTPRequestHandler):
                 conn.commit()
             return self.send_json({"ok": True, "msg": "已清空舞伴名单"})
 
+        if path == "/api/admin/pairs/open":
+            body = read_json(self) or {}
+            open_ = bool(body.get("open"))
+            with _db_lock, db() as conn:
+                conn.execute(
+                    """INSERT INTO settings(key,value) VALUES('pairs_open',?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    ("1" if open_ else "0",))
+                conn.commit()
+            return self.send_json({"ok": True,
+                                   "msg": "舞伴登记已开放" if open_ else "舞伴登记已关闭"})
+
         if path == "/api/admin/couples/reset":
             with _db_lock, db() as conn:
                 conn.execute("DELETE FROM couple_votes")
@@ -687,6 +702,9 @@ class Handler(BaseHTTPRequestHandler):
         return re.sub(r"\s+", "", str(s)).lower()
 
     def handle_pair(self):
+        with db() as conn:
+            if get_setting(conn, "pairs_open", "0") != "1":
+                return self.send_json({"error": "舞伴登记已关闭，不能再提交"}, 403)
         ip = client_ip(self)
         now = time.time()
         key = f"pairs:{ip}"
@@ -747,7 +765,8 @@ class Handler(BaseHTTPRequestHandler):
         with db() as conn:
             rows = conn.execute(
                 "SELECT id,name,partner,created_at FROM pairs ORDER BY id").fetchall()
-        return {"total": len(rows), "pairs": [dict(r) for r in rows]}
+            is_open = get_setting(conn, "pairs_open", "0") == "1"
+        return {"total": len(rows), "pairs": [dict(r) for r in rows], "open": is_open}
 
     # ---- 按组投票（一对儿一对儿投） ----
     @staticmethod

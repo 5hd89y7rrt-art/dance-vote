@@ -121,6 +121,11 @@
       舞伴先到先得。这里是全部登记记录。
     </div>
 
+    <div class="notice mt16">
+      当前登记状态：<b id="pairOpenState">—</b>
+      <span class="hint" id="pairOpenHint"></span>
+    </div>
+
     <div class="stats mt16">
       <div class="stat gold"><div class="v" id="pTotal">0</div><div class="k">已组队组数</div></div>
       <div class="stat cyan"><div class="v" id="pPeople">0</div><div class="k">涉及人数</div></div>
@@ -135,6 +140,8 @@
     </div>
 
     <div class="btn-row">
+      <button class="btn small gold" id="pairOpenBtn">✅ 开放登记</button>
+      <button class="btn small danger" id="pairCloseBtn">🔒 关闭登记</button>
       <button class="btn small gold" id="pairCsv">⬇️ 导出名单 CSV</button>
       <a class="btn small ghost" href="/pairs" target="_blank">打开组队页</a>
       <button class="btn small danger" id="pairReset">🗑 清空全部登记</button>
@@ -438,6 +445,13 @@ async function refreshPairs() {
   try {
     const d = await api('/api/pairs');
     PAIRS = d.pairs || [];
+    const isOpen = d.open === true;
+    $('pairOpenState').textContent = isOpen ? '开放中' : '已关闭';
+    $('pairOpenHint').textContent = isOpen
+      ? '观众可以继续提交新的组队'
+      : '观众不能再提交新组队，已登记名单保留';
+    $('pairOpenBtn').disabled = isOpen;
+    $('pairCloseBtn').disabled = !isOpen;
     $('pTotal').textContent = PAIRS.length;
     $('pPeople').textContent = PAIRS.length * 2;
     $('pHint').textContent = PAIRS.length ? '共 ' + PAIRS.length + ' 组' : '';
@@ -486,6 +500,15 @@ $('pairReset').onclick = async () => {
   msg(d.error || d.msg, d.error ? 'err' : 'ok');
   refreshPairs();
 };
+
+async function setPairOpen(open) {
+  if (!open && !confirm('确认关闭舞伴登记？关闭后观众不能再提交新的组队，已登记名单不会删除。')) return;
+  const d = await api('/api/admin/pairs/open', 'POST', { open });
+  msg(d.error || d.msg, d.error ? 'err' : 'ok');
+  refreshPairs();
+}
+$('pairOpenBtn').onclick = () => setPairOpen(true);
+$('pairCloseBtn').onclick = () => setPairOpen(false);
 
 /* ---------------- 按组投票 ---------------- */
 let COUPLES = [];

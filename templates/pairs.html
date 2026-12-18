@@ -58,6 +58,15 @@
     <span class="spin"></span> 加载中…
   </div>
 
+  <!-- 登记已关闭 -->
+  <div id="closedArea" class="hidden">
+    <div class="card center" style="padding:40px 20px">
+      <div style="font-size:52px">🔒</div>
+      <h2 style="margin:10px 0 6px">舞伴登记已结束</h2>
+      <p class="muted" style="font-size:14px;margin:0">名单已经锁定，不能再提交新的组队。下面是已登记名单。</p>
+    </div>
+  </div>
+
   <!-- 名单 -->
   <div class="section-title" id="list">
     <span>📋 已组队名单</span>
@@ -191,6 +200,11 @@ async function submit() {
       btn.disabled = false;
       btn.textContent = '确认组队，提交后不能改';
       if (res.error && res.error.indexOf('已经') > -1) loadStatus(true);
+      if (res.error && res.error.indexOf('关闭') > -1) {
+        $('formArea').classList.add('hidden');
+        $('closedArea').classList.remove('hidden');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
   } catch (e) {
     showMsg('网络异常，请稍后重试', 'err');
@@ -201,11 +215,16 @@ async function submit() {
 
 async function boot() {
   const joined = await loadStatus();
+  let isOpen = false;
+  try {
+    const d = await api('/api/pairs');
+    isOpen = d.open === true;
+    renderList(d.pairs || []);
+  } catch (e) { /* 忽略，下面还会刷新 */ }
+  $('loading').classList.add('hidden');
   if (!joined) {
-    $('loading').classList.add('hidden');
-    $('formArea').classList.remove('hidden');
-  } else {
-    $('loading').classList.add('hidden');
+    if (isOpen) $('formArea').classList.remove('hidden');
+    else $('closedArea').classList.remove('hidden');
   }
   refreshList();
   setInterval(refreshList, 8000);
